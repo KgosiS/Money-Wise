@@ -1,57 +1,1070 @@
-const searchInput = document.querySelector("#help-search");
-const articleRows = [...document.querySelectorAll(".article-row")];
-const noResults = document.querySelector("#no-results");
+import { calculatePositionRisk, southAfricaDate } from "./analysis.mjs";
 
-function filterArticles(query) {
-  const normalizedQuery = query.trim().toLowerCase();
-  let visibleCount = 0;
+const API = "/api";
+const DEFAULT_SETTINGS = {
+  balanceZar: 450,
+  riskPercent: 0.5,
+  usdZar: 18,
+  minimumUnits: 1000,
+  unitStep: 1000,
+  spreadPips: 1.5,
+  commissionPerStandardLotZar: 0,
+  maxDailyLossPercent: 1,
+  maxTradesPerDay: 2,
+  manualNewsNote: "",
+};
+const pageTitles = {
+  dashboard: "Overview",
+  analysis: "Daily analysis",
+  chart: "Price chart",
+  calculator: "Risk calculator",
+  journal: "Trade journal",
+  history: "Report history",
+  settings: "Settings",
+};
+const state = {
+  user: null,
+  settings: { ...DEFAULT_SETTINGS },
+  market: null,
+  analysis: null,
+  reports: [],
+  trades: [],
+  news: [],
+  timeframe: "M15",
+  loading: false,
+};
+let toastTimer;
 
-  for (const article of articleRows) {
-    const searchableText = `${article.dataset.search} ${article.textContent}`.toLowerCase();
-    const isVisible = !normalizedQuery || searchableText.includes(normalizedQuery);
-    article.hidden = !isVisible;
-    if (isVisible) visibleCount += 1;
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const money = new Intl.NumberFormat("en-ZA", { style: "currency", currency: "ZAR", minimumFractionDigits: 2 });
+const priceFormat = new Intl.NumberFormat("en-GB", { minimumFractionDigits: 5, maximumFractionDigits: 5 });
+const wholeNumber = new Intl.NumberFormat("en-ZA", { maximumFractionDigits: 0 });
+
+async function api(path, options = {}) {
+  const response = await fetch(`${API}${path}`, {
+    credentials: "same-origin",
+    ...options,
+    headers: {
+      ...(options.body ? { "content-type": "application/json" } : {}),
+      ...options.headers,
+    },
+  });
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.includes("application/json")) {
+    throw new Error("The private API is not available. Deploy the Cloudflare Worker and D1 database using the README setup steps.");
   }
-
-  noResults.hidden = visibleCount > 0;
+  const result = await response.json();
+  if (!response.ok) {
+    const failure = new Error(result.error ?? `Request failed (${response.status}).`);
+    failure.status = response.status;
+    throw failure;
+  }
+  return result;
 }
 
-searchInput.addEventListener("input", () => filterArticles(searchInput.value));
+function showAuth(message = "") {
+  state.user = null;
+  $("#application").classList.add("hidden");
+  $("#auth-screen").classList.remove("hidden");
+  if (message) showAuthMessage(message);
+}
 
-document.querySelectorAll(".quick-searches button").forEach((button) => {
-  button.addEventListener("click", () => {
-    searchInput.value = button.dataset.query;
-    filterArticles(searchInput.value);
-    searchInput.focus();
-    document.querySelector("#popular-articles").scrollIntoView({ behavior: "smooth" });
+function showAuthMessage(message, kind = "error") {
+  const target = $("#auth-message");
+  target.textContent = message;
+  target.className = `notice ${kind === "success" ? "notice-info" : "notice-warning"}`;
+}
+
+function showApplication(user) {
+  state.user = user;
+  $("#account-name").textContent = user.username;
+  $("#auth-screen").classList.add("hidden");
+  $("#application").classList.remove("hidden");
+  navigate(location.hash.slice(1) || "dashboard");
+  refreshAll();
+}
+
+function showToast(message) {
+  const toast = $("#toast");
+  toast.textContent = message;
+  toast.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.add("hidden"), 4200);
+}
+
+function formatPrice(value) {
+  return Number.isFinite(Number(value)) && Number(value) > 0 ? priceFormat.format(Number(value)) : "—";
+}
+
+function formatZar(value) {
+  return Number.isFinite(Number(value)) ? money.format(Number(value)) : "—";
+}
+
+function formatSast(value, options = {}) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-ZA", {
+    timeZone: "Africa/Johannesburg",
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    ...options,
+  }).format(date);
+}
+
+function todayLabel() {
+  return new Intl.DateTimeFormat("en-ZA", {
+    timeZone: "Africa/Johannesburg",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(new Date());
+}
+
+function setText(selector, value) {
+  const element = $(selector);
+  if (element) element.textContent = value;
+}
+
+function displaySession() {
+  const now = new Date();
+  const partsFor = (zone) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      weekday: "short",
+      hour: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(now);
+    return {
+      weekday: parts.find((part) => part.type === "weekday")?.value,
+      hour: Number(parts.find((part) => part.type === "hour")?.value),
+    };
+  };
+  const london = partsFor("Europe/London");
+  const newYork = partsFor("America/New_York");
+  const closed = newYork.weekday === "Sat" ||
+    (newYork.weekday === "Sun" && newYork.hour < 17) ||
+    (newYork.weekday === "Fri" && newYork.hour >= 17);
+  let session = "Quiet / off-session";
+  if (london.hour >= 8 && london.hour < 17 && newYork.hour >= 8 && newYork.hour < 17) session = "London + New York";
+  else if (london.hour >= 8 && london.hour < 17) session = "London session";
+  else if (newYork.hour >= 8 && newYork.hour < 17) session = "New York session";
+  else if (london.hour >= 0 && london.hour < 8) session = "Asia / early Europe";
+  $("#market-session").textContent = closed ? "Weekend close" : session;
+  $("#session-name").textContent = closed ? "Weekend close" : session;
+  $("#market-dot").classList.toggle("open", !closed);
+  $("#sast-clock").textContent = `SAST ${new Intl.DateTimeFormat("en-ZA", {
+    timeZone: "Africa/Johannesburg",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(now)}`;
+}
+
+function navigate(page) {
+  if (!pageTitles[page]) page = "dashboard";
+  $$(".page").forEach((section) => section.classList.toggle("active", section.id === `page-${page}`));
+  $$(".nav-link[data-page]").forEach((button) => button.classList.toggle("active", button.dataset.page === page));
+  $("#page-title").textContent = pageTitles[page];
+  $("#sidebar").classList.remove("open");
+  if (location.hash !== `#${page}`) history.replaceState(null, "", `#${page}`);
+  if (page === "chart") requestAnimationFrame(drawCharts);
+}
+
+function calculateForSettings(stopPips, quoteSpreadPips = null) {
+  return calculatePositionRisk({
+    balanceZar: Number(state.settings.balanceZar),
+    riskPercent: Number(state.settings.riskPercent),
+    stopPips,
+    spreadPips: Number.isFinite(quoteSpreadPips) ? quoteSpreadPips : Number(state.settings.spreadPips),
+    commissionPerStandardLotZar: Number(state.settings.commissionPerStandardLotZar),
+    usdZar: Number(state.settings.usdZar),
+    minimumUnits: Number(state.settings.minimumUnits),
+    unitStep: Number(state.settings.unitStep),
   });
-});
+}
 
-document.querySelectorAll(".topic-card").forEach((card) => {
-  card.addEventListener("click", () => {
-    searchInput.value = card.dataset.topic;
-    filterArticles(searchInput.value);
+function validateMarketPayload(payload) {
+  if (!payload || payload.symbol !== "GBP/USD" || !payload.candles || !payload.analysis) {
+    throw new Error("The market response did not contain the expected GBP/USD data.");
+  }
+  for (const timeframe of ["M15", "H1", "H4", "D1"]) {
+    if (!Array.isArray(payload.candles[timeframe])) throw new Error(`Missing ${timeframe} candles.`);
+    payload.candles[timeframe] = payload.candles[timeframe].filter((candle) =>
+      Number.isFinite(candle.timestamp) &&
+      [candle.open, candle.high, candle.low, candle.close].every((value) => Number.isFinite(Number(value))) &&
+      Number(candle.low) > 0 &&
+      Number(candle.high) >= Math.max(Number(candle.open), Number(candle.close), Number(candle.low)) &&
+      Number(candle.low) <= Math.min(Number(candle.open), Number(candle.close), Number(candle.high))
+    );
+  }
+  return payload;
+}
+
+function currentAnalysis(market) {
+  const base = structuredClone(market.analysis);
+  if (market.freshness !== "LIVE" || market.cacheStale || !market.quote?.quoteTimestamp) {
+    base.recommendation = "NO TRADE";
+    base.stale = true;
+    base.reasons = ["The live quote or latest complete candle is stale, or its provider timestamp is unavailable."];
+    return base;
+  }
+  if (!["BUY", "SELL"].includes(base.recommendation)) return base;
+  const entry = base.entryZone ? (base.entryZone.low + base.entryZone.high) / 2 : null;
+  const stopPips = Number.isFinite(entry) && Number.isFinite(base.stopLoss)
+    ? Math.abs(entry - base.stopLoss) / 0.0001
+    : null;
+  if (!Number.isFinite(stopPips) || stopPips <= 0) {
+    base.recommendation = "NO TRADE";
+    base.reasons = ["The proposed stop distance is unavailable; no position size was calculated."];
+    return base;
+  }
+  const spreadPips = Number(state.settings.spreadPips);
+  const sizing = calculateForSettings(stopPips, spreadPips);
+  base.risk = { ...sizing, stopPips, spreadPips };
+  if (sizing.positionTooLarge) {
+    base.recommendation = "NO TRADE";
+    base.reasons = [
+      "NO TRADE — POSITION SIZE TOO LARGE.",
+      `At ${state.settings.riskPercent}% risk, the budget is ${formatZar(sizing.riskBudgetZar)}. The broker minimum of ${wholeNumber.format(sizing.minimumUnits)} units exceeds that budget after estimated costs.`,
+    ];
+    base.entryZone = null;
+    base.stopLoss = null;
+    base.takeProfit = null;
+    base.riskReward = null;
+    return base;
+  }
+  base.risk.units = sizing.units;
+  base.risk.estimatedRiskZar = sizing.estimatedRiskZar;
+  return base;
+}
+
+async function refreshAll() {
+  if (!state.user || state.loading) return;
+  state.loading = true;
+  $("#refresh-button").disabled = true;
+  $("#refresh-button").classList.add("is-loading");
+  const [settings, reports, trades, news, market] = await Promise.allSettled([
+    api("/settings"),
+    api("/reports"),
+    api("/trades"),
+    api("/news"),
+    api("/market"),
+  ]);
+  if (settings.status === "fulfilled") {
+    state.settings = { ...DEFAULT_SETTINGS, ...settings.value };
+    populateSettings();
+  } else if (settings.reason.status === 401) {
+    showAuth("Your session has expired. Please sign in again.");
+    finishRefresh();
+    return;
+  }
+  if (reports.status === "fulfilled") state.reports = reports.value;
+  if (trades.status === "fulfilled") state.trades = trades.value;
+  if (news.status === "fulfilled") state.news = news.value;
+  if (market.status === "fulfilled") {
+    try {
+      state.market = validateMarketPayload(market.value);
+      state.analysis = currentAnalysis(state.market);
+      renderMarket();
+      if (state.market.freshness === "LIVE" && !state.market.cacheStale) await saveDailyReport();
+    } catch (cause) {
+      state.market = null;
+      state.analysis = null;
+      renderUnavailable(cause.message);
+    }
+  } else {
+    state.market = null;
+    state.analysis = null;
+    renderUnavailable(market.reason.message);
+  }
+  renderSettings();
+  renderReports();
+  renderTrades();
+  updateNewsViews();
+  renderRiskSummary();
+  finishRefresh();
+}
+
+function finishRefresh() {
+  state.loading = false;
+  $("#refresh-button").disabled = false;
+  $("#refresh-button").classList.remove("is-loading");
+}
+
+async function saveDailyReport() {
+  const day = southAfricaDate();
+  const report = {
+    ...state.analysis,
+    quote: state.market.quote,
+    source: state.market.source,
+    fetchedAt: state.market.fetchedAt,
+    providerFreshness: state.market.freshness,
+    manualNews: state.news,
+    manualNewsNote: state.settings.manualNewsNote,
+    riskSettings: {
+      balanceZar: Number(state.settings.balanceZar),
+      riskPercent: Number(state.settings.riskPercent),
+      maxDailyLossPercent: Number(state.settings.maxDailyLossPercent),
+      maxTradesPerDay: Number(state.settings.maxTradesPerDay),
+    },
+  };
+  try {
+    await api("/reports", { method: "POST", body: JSON.stringify({ day, report }) });
+    const existing = state.reports.findIndex((item) => item.day === day);
+    const saved = { day, report, updatedAt: new Date().toISOString() };
+    if (existing === -1) state.reports.unshift(saved);
+    else state.reports[existing] = saved;
+  } catch (cause) {
+    showToast(`Analysis is available but the daily report was not saved: ${cause.message}`);
+  }
+}
+
+function renderUnavailable(message) {
+  $("#market-alert").classList.remove("hidden");
+  $("#market-alert").innerHTML = "";
+  const strong = document.createElement("strong");
+  strong.textContent = "Market data unavailable. ";
+  $("#market-alert").append(strong, document.createTextNode(message));
+  $("#feed-badge").textContent = "NO FEED";
+  $("#feed-badge").className = "live-badge none";
+  setText("#current-price", "—");
+  setText("#quote-mode", "Not connected");
+  setText("#quote-time", "Awaiting market data");
+  setText("#bid-price", "—");
+  setText("#ask-price", "—");
+  setText("#spread-value", "—");
+  setText("#day-high", "—");
+  setText("#day-low", "—");
+  setText("#previous-day-high", "—");
+  setText("#previous-day-low", "—");
+  setText("#source-name", "Not configured");
+  setText("#session-name", "Unavailable");
+  setText("#recommendation-badge", "NO TRADE");
+  $("#recommendation-badge").className = "recommendation-badge neutral";
+  setText("#market-direction", "Direction unavailable");
+  setText("#daily-bias", "Neutral");
+  setText("#signal-explanation", "No current recommendation. Wait for complete, fresh market data.");
+  setText("#chart-update", "No data");
+  setText("#chart-source-label", "No source connected");
+  setText("#chart-last-update", "No data");
+  setText("#analysis-recommendation", "NO TRADE");
+  $("#analysis-recommendation").className = "recommendation-badge neutral";
+  setText("#analysis-direction", "Unavailable");
+  setText("#analysis-bias", "Neutral");
+  setText("#analysis-timestamp", "No current feed");
+  setText("#entry-zone", "—");
+  setText("#setup-stop", "—");
+  setText("#setup-target", "—");
+  setText("#setup-rr", "—");
+  setText("#report-support", "—");
+  setText("#report-resistance", "—");
+  setText("#report-high", "—");
+  setText("#report-low", "—");
+  setText("#report-adr", "—");
+  setText("#report-today-range", "—");
+  setText("#structure-d1", "—");
+  setText("#structure-h4", "—");
+  $("#analysis-reasons").replaceChildren();
+  const reason = document.createElement("li");
+  reason.textContent = message;
+  $("#analysis-reasons").append(reason);
+  $("#indicator-rows").innerHTML = '<tr><td colspan="7" class="empty-cell">No completed candle data to analyse.</td></tr>';
+  renderLevels([], []);
+  drawCharts();
+  updateNewsViews();
+}
+
+function renderMarket() {
+  const market = state.market;
+  const analysis = state.analysis;
+  const live = market.freshness === "LIVE" && !market.cacheStale;
+  $("#market-alert").classList.toggle("hidden", live);
+  if (!live) {
+    $("#market-alert").textContent = market.providerNote
+      ? `Market feed is stale. No trade recommendation is available. Provider: ${market.providerNote}`
+      : "Market feed is stale or delayed. No trade recommendation is available.";
+  }
+  $("#feed-badge").textContent = live ? "LIVE DATA" : "STALE DATA";
+  $("#feed-badge").className = `live-badge ${live ? "" : "stale"}`;
+  setText("#current-price", formatPrice(market.quote.price));
+  setText("#quote-mode", live ? "Provider timestamp verified" : "Not current; no signal");
+  setText("#quote-time", market.quoteTimestamp ? `Updated ${formatSast(market.quoteTimestamp)}` : "Provider timestamp unavailable");
+  setText("#bid-price", formatPrice(market.quote.bid));
+  setText("#ask-price", formatPrice(market.quote.ask));
+  setText("#spread-value", Number.isFinite(market.quote.spread)
+    ? `${(market.quote.spread / 0.0001).toFixed(1)} pips`
+    : "Unavailable");
+  setText("#day-high", formatPrice(analysis.levels.todayHigh));
+  setText("#day-low", formatPrice(analysis.levels.todayLow));
+  setText("#previous-day-high", formatPrice(analysis.levels.previousDayHigh));
+  setText("#previous-day-low", formatPrice(analysis.levels.previousDayLow));
+  setText("#source-name", market.source);
+  setText("#chart-update", market.fetchedAt ? `Received ${formatSast(market.fetchedAt)}` : "No data");
+  setText("#chart-source-label", `${market.source} · ${market.freshness.toLowerCase()}`);
+  setText("#chart-last-update", market.fetchedAt ? `Received ${formatSast(market.fetchedAt)}` : "No data");
+  updateRecommendation(analysis);
+  renderAnalysis(analysis);
+  renderLevels(analysis.levels.resistances ?? analysis.levels.resistance ?? [], analysis.levels.supports ?? analysis.levels.support ?? []);
+  renderIndicators(analysis.indicators);
+  drawCharts();
+}
+
+function updateRecommendation(analysis) {
+  const badge = $("#recommendation-badge");
+  const reportBadge = $("#analysis-recommendation");
+  const kind = analysis.recommendation === "BUY" ? "buy" : analysis.recommendation === "SELL" ? "sell" : "neutral";
+  badge.className = `recommendation-badge ${kind}`;
+  reportBadge.className = `recommendation-badge ${kind}`;
+  badge.textContent = analysis.recommendation;
+  reportBadge.textContent = analysis.recommendation;
+  setText("#market-direction", analysis.direction === "bullish" ? "Bullish structure" :
+    analysis.direction === "bearish" ? "Bearish structure" : analysis.direction ?? "Unclear");
+  setText("#daily-bias", analysis.bias ?? "Neutral");
+  setText("#signal-explanation", analysis.reasons?.[0] ?? "No complete setup is present.");
+}
+
+function renderAnalysis(analysis) {
+  setText("#analysis-direction", analysis.direction ?? "Unclear");
+  setText("#analysis-bias", analysis.bias ?? "Neutral");
+  setText("#analysis-timestamp", formatSast(analysis.generatedAt));
+  setText("#analysis-date", todayLabel());
+  setText("#valid-day", "Today only");
+  setText("#entry-zone", analysis.entryZone
+    ? `${formatPrice(analysis.entryZone.low)} - ${formatPrice(analysis.entryZone.high)}`
+    : "No setup");
+  setText("#setup-stop", formatPrice(analysis.stopLoss));
+  setText("#setup-target", formatPrice(analysis.takeProfit));
+  setText("#setup-rr", Number.isFinite(analysis.riskReward) ? `1 : ${analysis.riskReward.toFixed(1)}` : "—");
+  setText("#setup-expiry", "End of today (SAST)");
+  setText("#setup-invalidation", analysis.recommendation === "NO TRADE"
+    ? "No active setup. A trend conflict, missing confirmation, stale data or risk-limit breach invalidates a trade."
+    : "Invalidate the setup if price closes beyond the stop, trend alignment breaks, a high-impact event is imminent, or today's plan expires.");
+  setText("#report-support", formatLevels(analysis.levels.supports ?? analysis.levels.support));
+  setText("#report-resistance", formatLevels(analysis.levels.resistances ?? analysis.levels.resistance));
+  setText("#report-high", formatPrice(analysis.levels.previousDayHigh));
+  setText("#report-low", formatPrice(analysis.levels.previousDayLow));
+  setText("#report-adr", Number.isFinite(analysis.levels.averageDailyRange)
+    ? `${(analysis.levels.averageDailyRange / 0.0001).toFixed(1)} pips`
+    : "—");
+  setText("#report-today-range", `${formatPrice(analysis.levels.todayHigh)} / ${formatPrice(analysis.levels.todayLow)}`);
+  setText("#structure-d1", analysis.structure?.D1 ?? "Unavailable");
+  setText("#structure-h4", analysis.structure?.H4 ?? "Unavailable");
+  setText("#analysis-news-summary", state.settings.manualNewsNote.trim() ||
+    "No manual event note entered. Check an authoritative calendar; no free calendar feed is connected.");
+  renderNewsList($("#analysis-news-items"), state.news);
+  const list = $("#analysis-reasons");
+  list.replaceChildren();
+  for (const text of analysis.reasons ?? ["No current recommendation."]) {
+    const item = document.createElement("li");
+    item.textContent = text;
+    list.append(item);
+  }
+}
+
+function renderLevels(resistances, supports) {
+  const drawGroup = (selector, values, label) => {
+    const container = $(selector);
+    container.replaceChildren();
+    if (!Array.isArray(values) || !values.length) {
+      const empty = document.createElement("span");
+      empty.className = "empty-inline";
+      empty.textContent = "No validated levels";
+      container.append(empty);
+      return;
+    }
+    values.slice(0, 3).forEach((value, index) => {
+      const row = document.createElement("div");
+      row.className = "level-line";
+      const text = document.createElement("span");
+      text.textContent = `${label} ${index + 1}`;
+      const price = document.createElement("strong");
+      price.textContent = formatPrice(value);
+      row.append(text, price);
+      container.append(row);
+    });
+  };
+  drawGroup("#resistance-levels", resistances, "R");
+  drawGroup("#support-levels", supports, "S");
+  setText("#adr-value", state.analysis && Number.isFinite(state.analysis.levels.averageDailyRange)
+    ? `${(state.analysis.levels.averageDailyRange / 0.0001).toFixed(1)} pips`
+    : "—");
+}
+
+function renderIndicators(indicators) {
+  const body = $("#indicator-rows");
+  body.replaceChildren();
+  if (!indicators || !Object.keys(indicators).length) {
+    body.innerHTML = '<tr><td colspan="7" class="empty-cell">No completed candle data to analyse.</td></tr>';
+    return;
+  }
+  const names = { M15: "15 minutes", H1: "1 hour", H4: "4 hours", D1: "Daily" };
+  for (const timeframe of ["D1", "H4", "H1", "M15"]) {
+    const values = indicators[timeframe];
+    if (!values) continue;
+    const row = document.createElement("tr");
+    const cells = [
+      names[timeframe],
+      values.trend ?? "Unavailable",
+      formatPrice(values.ema50),
+      formatPrice(values.ema200),
+      Number.isFinite(values.rsi14) ? values.rsi14.toFixed(1) : "—",
+      Number.isFinite(values.macd) ? `${values.macd > 0 ? "+" : ""}${values.macd.toFixed(5)}` : "—",
+      formatPrice(values.atr14),
+    ];
+    cells.forEach((value, index) => {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      if (index === 1) cell.className = value === "bullish" ? "trend-up" : value === "bearish" ? "trend-down" : "trend-mixed";
+      row.append(cell);
+    });
+    body.append(row);
+  }
+}
+
+function formatLevels(values) {
+  return Array.isArray(values) && values.length ? values.map(formatPrice).join(", ") : "No validated levels";
+}
+
+function setCanvasState(canvasSelector, emptySelector, candles) {
+  const canvas = $(canvasSelector);
+  const empty = $(emptySelector);
+  if (!canvas || !empty) return;
+  const valid = Array.isArray(candles) && candles.length > 1;
+  empty.classList.toggle("hidden", valid);
+  canvas.classList.toggle("hidden", !valid);
+}
+
+function drawCandlestick(canvas, candles) {
+  if (!canvas || !candles?.length) return;
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(rect.width * ratio);
+  canvas.height = Math.round(rect.height * ratio);
+  const context = canvas.getContext("2d");
+  context.scale(ratio, ratio);
+  const width = rect.width;
+  const height = rect.height;
+  context.clearRect(0, 0, width, height);
+  const margin = { top: 13, right: 56, bottom: 24, left: 8 };
+  const plotWidth = width - margin.left - margin.right;
+  const plotHeight = height - margin.top - margin.bottom;
+  const visible = candles.slice(-75);
+  const low = Math.min(...visible.map((candle) => Number(candle.low)));
+  const high = Math.max(...visible.map((candle) => Number(candle.high)));
+  const padding = Math.max((high - low) * 0.09, 0.0001);
+  const min = low - padding;
+  const max = high + padding;
+  const y = (price) => margin.top + (max - price) / (max - min) * plotHeight;
+
+  context.strokeStyle = "#253447";
+  context.lineWidth = 1;
+  context.fillStyle = "#71829a";
+  context.font = "9px system-ui, sans-serif";
+  context.textAlign = "left";
+  for (let index = 0; index <= 4; index += 1) {
+    const price = max - (max - min) * index / 4;
+    const position = y(price);
+    context.beginPath();
+    context.moveTo(margin.left, position);
+    context.lineTo(width - margin.right + 5, position);
+    context.stroke();
+    context.fillText(price.toFixed(5), width - margin.right + 9, position + 3);
+  }
+  const step = plotWidth / visible.length;
+  const candleWidth = Math.max(2, Math.min(9, step * 0.62));
+  visible.forEach((candle, index) => {
+    const x = margin.left + step * index + step / 2;
+    const open = Number(candle.open);
+    const close = Number(candle.close);
+    const bullish = close >= open;
+    context.strokeStyle = bullish ? "#41c796" : "#ef7379";
+    context.fillStyle = bullish ? "#41c796" : "#ef7379";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(x, y(Number(candle.high)));
+    context.lineTo(x, y(Number(candle.low)));
+    context.stroke();
+    const bodyTop = Math.min(y(open), y(close));
+    const bodyHeight = Math.max(1, Math.abs(y(open) - y(close)));
+    context.fillRect(x - candleWidth / 2, bodyTop, candleWidth, bodyHeight);
   });
-});
+  const last = visible.at(-1);
+  const lastY = y(Number(last.close));
+  context.setLineDash([3, 3]);
+  context.strokeStyle = "#6685aa";
+  context.beginPath();
+  context.moveTo(margin.left, lastY);
+  context.lineTo(width - margin.right + 5, lastY);
+  context.stroke();
+  context.setLineDash([]);
+  const firstTime = new Date(visible[0].timestamp);
+  const lastTime = new Date(last.timestamp);
+  context.fillStyle = "#71829a";
+  context.textAlign = "left";
+  context.fillText(new Intl.DateTimeFormat("en-ZA", {
+    timeZone: "Africa/Johannesburg", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit",
+  }).format(firstTime), margin.left, height - 6);
+  context.textAlign = "right";
+  context.fillText(new Intl.DateTimeFormat("en-ZA", {
+    timeZone: "Africa/Johannesburg", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit",
+  }).format(lastTime), width - margin.right, height - 6);
+}
 
-document.querySelector(".search-form").addEventListener("submit", (event) => {
+function drawCharts() {
+  const timeframe = state.timeframe;
+  const candles = state.market?.candles?.[timeframe] ?? [];
+  const previewCandles = state.market?.candles?.M15 ?? [];
+  setCanvasState("#preview-chart", "#preview-chart-empty", previewCandles);
+  setCanvasState("#full-chart", "#full-chart-empty", candles);
+  if (previewCandles.length > 1) drawCandlestick($("#preview-chart"), previewCandles);
+  if (candles.length > 1) drawCandlestick($("#full-chart"), candles);
+  const labels = { M15: "15 minutes", H1: "1 hour", H4: "4 hours", D1: "1 day" };
+  setText("#chart-timeframe-title", `GBP/USD · ${labels[timeframe]}`);
+}
+
+function renderRiskSummary() {
+  const todaysTrades = state.trades.filter((trade) => trade.day === southAfricaDate());
+  const balance = Number(state.settings.balanceZar);
+  setText("#balance-summary", formatZar(balance));
+  setText("#risk-summary", formatZar(balance * Number(state.settings.riskPercent) / 100));
+  setText("#max-loss-summary", formatZar(balance * Number(state.settings.maxDailyLossPercent) / 100));
+  setText("#trades-count-summary", `${todaysTrades.length} / ${state.settings.maxTradesPerDay}`);
+}
+
+function populateSettings() {
+  const settingsForm = $("#settings-form");
+  Object.entries(state.settings).forEach(([name, value]) => {
+    const input = settingsForm.elements.namedItem(name);
+    if (input) input.value = value;
+  });
+  const calcForm = $("#calculator-form");
+  ["balanceZar", "riskPercent", "spreadPips", "usdZar", "commissionPerStandardLotZar", "minimumUnits", "unitStep"]
+    .forEach((name) => {
+      const input = calcForm.elements.namedItem(name);
+      if (input) input.value = state.settings[name];
+    });
+  calculateRiskForm();
+}
+
+function renderSettings() {
+  populateSettings();
+  const providerConfigured = $("#feed-badge").textContent !== "NO FEED";
+  $("#provider-status").textContent = providerConfigured ? "CONNECTED" : "NOT CONFIGURED";
+  renderNewsList($("#settings-news-list"), state.news, true);
+}
+
+function renderNewsList(container, news, allowDelete = false) {
+  container.replaceChildren();
+  if (!news.length) {
+    const empty = document.createElement("span");
+    empty.className = "empty-inline";
+    empty.textContent = "No manual events added.";
+    container.append(empty);
+    return;
+  }
+  news.forEach((event) => {
+    const item = document.createElement("div");
+    item.className = allowDelete ? "settings-news-row" : "news-item";
+    const currency = document.createElement("span");
+    currency.className = "news-currency";
+    currency.textContent = event.currency;
+    const titleWrap = document.createElement(allowDelete ? "strong" : "div");
+    if (allowDelete) titleWrap.textContent = event.title;
+    else {
+      const title = document.createElement("strong");
+      title.textContent = event.title;
+      const detail = document.createElement("small");
+      detail.textContent = `${event.source ?? "Manual"} · ${event.eventAt ? formatSast(event.eventAt) : "Time not specified"}`;
+      titleWrap.append(title, detail);
+    }
+    const date = document.createElement("small");
+    date.textContent = event.eventAt ? formatSast(event.eventAt) : "Time not specified";
+    const risk = document.createElement("span");
+    risk.className = `risk-tag ${event.risk.toLowerCase()}`;
+    risk.textContent = event.risk;
+    item.append(currency, titleWrap);
+    if (allowDelete) item.append(date);
+    item.append(risk);
+    if (allowDelete) {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "delete-news";
+      remove.setAttribute("aria-label", `Remove ${event.title}`);
+      remove.textContent = "×";
+      remove.addEventListener("click", () => removeNews(event.id));
+      item.append(remove);
+    }
+    container.append(item);
+  });
+}
+
+function updateNewsViews() {
+  renderNewsList($("#news-list"), state.news.filter((event) =>
+    !event.eventAt || Date.parse(event.eventAt) >= Date.now() - 24 * 60 * 60_000
+  ));
+  renderNewsList($("#settings-news-list"), state.news, true);
+}
+
+function renderReports() {
+  const container = $("#history-list");
+  container.replaceChildren();
+  if (!state.reports.length) {
+    const empty = document.createElement("div");
+    empty.className = "panel empty-state";
+    empty.textContent = "No saved reports yet. Reports are saved automatically when fresh market analysis is available.";
+    container.append(empty);
+    return;
+  }
+  state.reports.forEach(({ day, report }) => {
+    const card = document.createElement("article");
+    card.className = "panel history-card";
+    const date = document.createElement("strong");
+    date.className = "history-date";
+    date.textContent = day;
+    const badge = document.createElement("span");
+    const kind = report.recommendation === "BUY" ? "buy" : report.recommendation === "SELL" ? "sell" : "neutral";
+    badge.className = `recommendation-badge ${kind}`;
+    badge.textContent = report.recommendation ?? "NO TRADE";
+    const bias = document.createElement("span");
+    bias.className = "history-bias";
+    bias.textContent = `${report.direction ?? "Unclear"} / ${report.bias ?? "Neutral"}`;
+    const explanation = document.createElement("span");
+    explanation.className = "history-copy";
+    explanation.textContent = report.reasons?.[0] ?? "No reason recorded.";
+    card.append(date, badge, bias, explanation);
+    container.append(card);
+  });
+}
+
+function renderTrades() {
+  const container = $("#trade-rows");
+  container.replaceChildren();
+  const closed = state.trades.filter((trade) => trade.status === "CLOSED");
+  const open = state.trades.filter((trade) => trade.status === "OPEN");
+  const wins = closed.filter((trade) => Number(trade.pnlZar) > 0).length;
+  const totalPnl = closed.reduce((sum, trade) => sum + Number(trade.pnlZar || 0), 0);
+  const todaysPnl = closed.filter((trade) => (trade.exitDay ?? trade.day) === southAfricaDate())
+    .reduce((sum, trade) => sum + Number(trade.pnlZar || 0), 0);
+  setText("#journal-closed", String(closed.length));
+  setText("#journal-winrate", closed.length ? `${(wins / closed.length * 100).toFixed(1)}%` : "—");
+  setText("#journal-pnl", formatZar(totalPnl));
+  $("#journal-pnl").className = totalPnl < 0 ? "pnl-negative" : totalPnl > 0 ? "pnl-positive" : "";
+  setText("#journal-open", String(open.length));
+  setText("#journal-pnl-today", formatZar(todaysPnl));
+  $("#journal-pnl-today").className = todaysPnl < 0 ? "pnl-negative" : todaysPnl > 0 ? "pnl-positive" : "";
+  const nowSast = Number(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Johannesburg",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date()).replace(":", ""));
+  $("#open-position-warning").classList.toggle("hidden", open.length === 0 || nowSast < 2130);
+
+  if (!state.trades.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 10;
+    cell.className = "empty-cell";
+    cell.textContent = "No journal entries yet.";
+    row.append(cell);
+    container.append(row);
+    return;
+  }
+  state.trades.forEach((trade) => {
+    const row = document.createElement("tr");
+    const values = [
+      trade.day,
+      trade.side,
+      formatPrice(trade.entry),
+      formatPrice(trade.stopLoss),
+      formatPrice(trade.takeProfit),
+      (() => {
+        const risk = Math.abs(Number(trade.entry) - Number(trade.stopLoss));
+        const reward = Math.abs(Number(trade.takeProfit) - Number(trade.entry));
+        return risk > 0 ? `1 : ${(reward / risk).toFixed(2)}` : "—";
+      })(),
+      wholeNumber.format(trade.units),
+    ];
+    values.forEach((value) => {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.append(cell);
+    });
+    const exit = document.createElement("td");
+    if (trade.status === "CLOSED") {
+      exit.textContent = `${formatPrice(trade.exitPrice)} · ${formatZar(trade.pnlZar)}`;
+      exit.className = Number(trade.pnlZar) < 0 ? "pnl-negative" : "pnl-positive";
+    } else {
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "close-trade-button";
+      close.textContent = "Record exit";
+      close.addEventListener("click", () => closeTrade(trade));
+      exit.append(close);
+    }
+    row.append(exit);
+    const status = document.createElement("td");
+    status.textContent = trade.status;
+    row.append(status);
+    const notes = document.createElement("td");
+    notes.textContent = trade.notes || "—";
+    row.append(notes);
+    container.append(row);
+  });
+  setText("#today-label", todayLabel());
+}
+
+function calculateRiskForm() {
+  const form = $("#calculator-form");
+  if (!form) return;
+  const values = Object.fromEntries(new FormData(form).entries());
+  const numbers = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, Number(value)]));
+  setText("#calc-risk-budget", formatZar(numbers.balanceZar * numbers.riskPercent / 100));
+  setText("#calc-minimum", `${wholeNumber.format(numbers.minimumUnits || 0)} units`);
+  setText("#calc-min-lots", (Number(numbers.minimumUnits || 0) / 100_000).toFixed(3));
+  if (!numbers.stopPips || !numbers.usdZar || !numbers.minimumUnits || !numbers.unitStep) {
+    setText("#risk-result-state", "Enter a planned stop");
+    $("#risk-result-state").className = "risk-result-state";
+    setText("#calc-cost-pips", "—");
+    setText("#calc-units", "—");
+    setText("#calc-lots", "—");
+    setText("#calc-risk-zar", "—");
+    setText("#calc-explanation", "Enter all trade and broker assumptions to calculate the maximum size.");
+    return;
+  }
+  try {
+    const result = calculatePositionRisk(numbers);
+    setText("#calc-cost-pips", `${result.costAdjustedPips.toFixed(2)} pips`);
+    if (result.positionTooLarge) {
+      setText("#risk-result-state", "NO TRADE — POSITION SIZE TOO LARGE");
+      $("#risk-result-state").className = "risk-result-state blocked";
+      setText("#calc-units", "0 units");
+      setText("#calc-lots", "0.000");
+      setText("#calc-risk-zar", "Broker minimum exceeds budget");
+      setText("#calc-explanation", `Your ${formatZar(result.riskBudgetZar)} risk budget cannot support the broker minimum after estimated trading costs.`);
+    } else {
+      setText("#risk-result-state", "Within risk budget");
+      $("#risk-result-state").className = "risk-result-state safe";
+      setText("#calc-units", `${wholeNumber.format(result.units)} units`);
+      setText("#calc-lots", (result.units / 100_000).toFixed(3));
+      setText("#calc-risk-zar", formatZar(result.estimatedRiskZar));
+      setText("#calc-explanation", `Estimated risk stays within ${formatZar(result.riskBudgetZar)}. Position size is rounded down to the broker's unit increment.`);
+    }
+  } catch (cause) {
+    setText("#risk-result-state", "Check your inputs");
+    $("#risk-result-state").className = "risk-result-state blocked";
+    setText("#calc-units", "—");
+    setText("#calc-lots", "—");
+    setText("#calc-risk-zar", "—");
+    setText("#calc-explanation", cause.message);
+  }
+}
+
+async function submitSettings(event) {
   event.preventDefault();
-  document.querySelector("#popular-articles").scrollIntoView({ behavior: "smooth" });
-});
+  const raw = Object.fromEntries(new FormData(event.currentTarget).entries());
+  const settings = { manualNewsNote: raw.manualNewsNote.trim() };
+  for (const key of Object.keys(DEFAULT_SETTINGS)) {
+    if (key !== "manualNewsNote") settings[key] = Number(raw[key]);
+  }
+  try {
+    state.settings = await api("/settings", { method: "PUT", body: JSON.stringify(settings) });
+    populateSettings();
+    renderRiskSummary();
+    $("#settings-message").className = "notice notice-info";
+    $("#settings-message").textContent = "Settings saved.";
+  } catch (cause) {
+    $("#settings-message").className = "notice notice-warning";
+    $("#settings-message").textContent = cause.message;
+  }
+}
 
-const menuToggle = document.querySelector(".menu-toggle");
-const headerNav = document.querySelector(".header-nav");
-menuToggle.addEventListener("click", () => {
-  const isExpanded = menuToggle.getAttribute("aria-expanded") === "true";
-  menuToggle.setAttribute("aria-expanded", String(!isExpanded));
-  headerNav.classList.toggle("is-open", !isExpanded);
-});
+function submitCalculator(event) {
+  event.preventDefault();
+  calculateRiskForm();
+}
 
-headerNav.querySelectorAll("a").forEach((link) => {
-  link.addEventListener("click", () => {
-    menuToggle.setAttribute("aria-expanded", "false");
-    headerNav.classList.remove("is-open");
-  });
-});
+function openTradeForm() {
+  const form = $("#trade-form");
+  form.classList.remove("hidden");
+  if (["BUY", "SELL"].includes(state.analysis?.recommendation) && state.analysis.entryZone && state.analysis.risk?.units) {
+    const side = form.elements.namedItem("side");
+    side.value = state.analysis.recommendation;
+    form.elements.namedItem("entry").value = ((state.analysis.entryZone.low + state.analysis.entryZone.high) / 2).toFixed(5);
+    form.elements.namedItem("stopLoss").value = Number(state.analysis.stopLoss).toFixed(5);
+    form.elements.namedItem("takeProfit").value = Number(state.analysis.takeProfit).toFixed(5);
+    form.elements.namedItem("units").value = String(state.analysis.risk.units);
+  }
+  form.scrollIntoView({ behavior: "smooth", block: "center" });
+}
 
-document.querySelector("#year").textContent = new Date().getFullYear();
+async function submitTrade(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const raw = Object.fromEntries(new FormData(form).entries());
+  const trade = {
+    side: raw.side,
+    entry: Number(raw.entry),
+    stopLoss: Number(raw.stopLoss),
+    takeProfit: Number(raw.takeProfit),
+    units: Number(raw.units),
+    notes: raw.notes.trim(),
+  };
+  try {
+    const saved = await api("/trades", { method: "POST", body: JSON.stringify(trade) });
+    state.trades.unshift(saved);
+    form.reset();
+    form.classList.add("hidden");
+    renderTrades();
+    renderRiskSummary();
+    showToast("Trade journal entry saved. No order was placed.");
+  } catch (cause) {
+    showToast(cause.message);
+  }
+}
+
+async function closeTrade(trade) {
+  const value = window.prompt(`Enter the actual GBP/USD exit price for this ${trade.side} position:`);
+  if (value === null) return;
+  const exitPrice = Number(value);
+  if (!Number.isFinite(exitPrice) || exitPrice <= 0) {
+    showToast("Enter a valid exit price.");
+    return;
+  }
+  try {
+    await api("/trades", { method: "PATCH", body: JSON.stringify({ id: trade.id, exitPrice }) });
+    await refreshAll();
+    showToast("Exit and estimated ZAR profit/loss recorded.");
+  } catch (cause) {
+    showToast(cause.message);
+  }
+}
+
+async function submitNews(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const raw = Object.fromEntries(new FormData(form).entries());
+  const eventAt = raw.eventAt ? new Date(`${raw.eventAt}:00+02:00`).toISOString() : null;
+  try {
+    const saved = await api("/news", {
+      method: "POST",
+      body: JSON.stringify({ currency: raw.currency, title: raw.title, eventAt, risk: raw.risk }),
+    });
+    state.news.push(saved);
+    state.news.sort((a, b) => Date.parse(a.eventAt ?? "9999-12-31") - Date.parse(b.eventAt ?? "9999-12-31"));
+    form.reset();
+    updateNewsViews();
+    showToast("Manual event saved. Verify the event and time independently.");
+  } catch (cause) {
+    showToast(cause.message);
+  }
+}
+
+async function removeNews(id) {
+  try {
+    await api(`/news?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    state.news = state.news.filter((event) => event.id !== id);
+    updateNewsViews();
+    showToast("Manual event removed.");
+  } catch (cause) {
+    showToast(cause.message);
+  }
+}
+
+function showLoginForm(registering) {
+  $("#login-form").classList.toggle("hidden", registering);
+  $("#register-form").classList.toggle("hidden", !registering);
+  $("#login-tab").classList.toggle("active", !registering);
+  $("#register-tab").classList.toggle("active", registering);
+  $("#login-tab").setAttribute("aria-selected", String(!registering));
+  $("#register-tab").setAttribute("aria-selected", String(registering));
+  $("#auth-message").classList.add("hidden");
+}
+
+async function submitLogin(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const body = Object.fromEntries(new FormData(form).entries());
+  try {
+    const result = await api("/auth/login", { method: "POST", body: JSON.stringify(body) });
+    form.reset();
+    showApplication(result.user);
+  } catch (cause) {
+    showAuthMessage(cause.message);
+  }
+}
+
+async function submitRegistration(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const body = Object.fromEntries(new FormData(form).entries());
+  try {
+    const result = await api("/auth/register", { method: "POST", body: JSON.stringify(body) });
+    form.reset();
+    showAuthMessage("Your private account is ready.", "success");
+    showApplication(result.user);
+  } catch (cause) {
+    showAuthMessage(cause.message);
+  }
+}
+
+async function logout() {
+  try {
+    await api("/auth/logout", { method: "POST", body: "{}" });
+  } catch (cause) {
+    showToast(`Could not confirm server logout: ${cause.message}`);
+  }
+  state.user = null;
+  state.market = null;
+  state.analysis = null;
+  showAuth();
+}
+
+async function initialize() {
+  $("#today-label").textContent = todayLabel();
+  $("#analysis-date").textContent = todayLabel();
+  displaySession();
+  setInterval(displaySession, 30_000);
+  window.addEventListener("resize", () => requestAnimationFrame(drawCharts));
+  window.addEventListener("hashchange", () => navigate(location.hash.slice(1)));
+  $$(".nav-link[data-page], [data-page]:not(.nav-link)").forEach((button) =>
+    button.addEventListener("click", () => navigate(button.dataset.page))
+  );
+  $$(".timeframe").forEach((button) => button.addEventListener("click", () => {
+    state.timeframe = button.dataset.timeframe;
+    $$(".timeframe").forEach((item) => item.classList.toggle("active", item === button));
+    drawCharts();
+  }));
+  $("#login-tab").addEventListener("click", () => showLoginForm(false));
+  $("#register-tab").addEventListener("click", () => showLoginForm(true));
+  $("#login-form").addEventListener("submit", submitLogin);
+  $("#register-form").addEventListener("submit", submitRegistration);
+  $("#refresh-button").addEventListener("click", refreshAll);
+  setInterval(() => {
+    if (state.user) refreshAll();
+  }, 5 * 60_000);
+  $("#logout-button").addEventListener("click", logout);
+  $("#menu-button").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
+  $("#settings-form").addEventListener("submit", submitSettings);
+  $("#calculator-form").addEventListener("input", calculateRiskForm);
+  $("#calculator-form").addEventListener("submit", submitCalculator);
+  $("#open-trade-form-button").addEventListener("click", openTradeForm);
+  $("#close-trade-form").addEventListener("click", () => $("#trade-form").classList.add("hidden"));
+  $("#trade-form").addEventListener("submit", submitTrade);
+  $("#news-form").addEventListener("submit", submitNews);
+  try {
+    const result = await api("/auth/me");
+    showApplication(result.user);
+  } catch (cause) {
+    showAuth();
+    if (cause.status !== 401) showAuthMessage(cause.message);
+  }
+}
+
+initialize();

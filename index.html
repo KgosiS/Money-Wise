@@ -1,197 +1,260 @@
 <!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta
-      name="description"
-      content="Find answers, helpful guides, and support for eCares."
-    />
-    <meta name="theme-color" content="#f8faf9" />
-    <title>eCares Support — How can we help?</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap"
-      rel="stylesheet"
-    />
-    <link rel="stylesheet" href="styles.css" />
-  </head>
-  <body>
-    <header class="site-header">
-      <a class="brand" href="#" aria-label="eCares Support home">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 40 40" fill="none">
-            <path d="M20 5.5 31.7 12v13L20 31.5 8.3 25V12L20 5.5Z" fill="currentColor" opacity=".15" />
-            <path d="M20 5.5 31.7 12v13L20 31.5 8.3 25V12L20 5.5Z" stroke="currentColor" stroke-width="2" />
-            <path d="M13.5 19.7h13M20 13.2v13" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
-          </svg>
-        </span>
-        <span class="brand-name">eCares<span>support</span></span>
+<html lang="en-ZA">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1220">
+  <meta name="description" content="Private GBP/USD market research, conservative risk planning and trade journaling.">
+  <title>PIPWISE — GBP/USD research</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/script.js"></script>
+</head>
+<body>
+  <section id="auth-screen" class="auth-screen">
+    <div class="auth-panel">
+      <a class="brand brand-auth" href="/" aria-label="PIPWISE home">
+        <span class="brand-mark">P</span>
+        <span>PIPWISE <small>PRIVATE MARKET RESEARCH</small></span>
       </a>
-      <nav class="header-nav" aria-label="Main navigation">
-        <a href="#help-topics">Help topics</a>
-        <a href="#popular-articles">Guides</a>
-        <a class="contact-link" href="#contact">Contact support <span aria-hidden="true">↗</span></a>
+      <div class="auth-heading">
+        <p class="eyebrow">GBP / USD · SOUTH AFRICA</p>
+        <h1>Research first.<br><span>Trade selectively.</span></h1>
+        <p>A private workspace for deliberate intraday analysis and small-account risk control.</p>
+      </div>
+      <div class="auth-form-wrap">
+        <div class="auth-tabs" role="tablist" aria-label="Account access">
+          <button class="auth-tab active" id="login-tab" type="button" role="tab" aria-selected="true">Sign in</button>
+          <button class="auth-tab" id="register-tab" type="button" role="tab" aria-selected="false">First-time setup</button>
+        </div>
+        <form id="login-form" class="auth-form">
+          <label for="login-username">Username</label>
+          <input id="login-username" name="username" autocomplete="username" required minlength="3" maxlength="64">
+          <label for="login-password">Password</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+          <button class="button button-primary button-wide" type="submit">Sign in securely</button>
+        </form>
+        <form id="register-form" class="auth-form hidden">
+          <p class="form-note">One private account can be created during initial setup. Registration closes automatically afterward.</p>
+          <label for="setup-code">One-time setup code</label>
+          <input id="setup-code" name="setupCode" type="password" autocomplete="off" required>
+          <label for="register-username">Username</label>
+          <input id="register-username" name="username" autocomplete="username" required minlength="3" maxlength="64" pattern="[A-Za-z0-9._-]{3,64}">
+          <label for="register-password">Password <span>12 characters minimum</span></label>
+          <input id="register-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128">
+          <button class="button button-primary button-wide" type="submit">Create private account</button>
+        </form>
+        <p id="auth-message" class="notice hidden" role="status"></p>
+        <p class="auth-footnote">Private by default. No broker connection, auto-trading or public signup.</p>
+      </div>
+      <p class="auth-disclaimer">Educational research only. Currency markets involve substantial risk; no signal is a promise of profit.</p>
+    </div>
+    <div class="auth-art" aria-hidden="true">
+      <div class="art-grid"></div>
+      <div class="art-line art-line-one"></div>
+      <div class="art-line art-line-two"></div>
+      <div class="art-candles"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="art-caption"><span>GBP/USD</span><span>DISCIPLINE OVER FREQUENCY</span></div>
+    </div>
+  </section>
+
+  <div id="application" class="application hidden">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#dashboard" data-page="dashboard" aria-label="PIPWISE dashboard">
+        <span class="brand-mark">P</span>
+        <span>PIPWISE <small>PRIVATE RESEARCH</small></span>
+      </a>
+      <div class="sidebar-label">WORKSPACE</div>
+      <nav class="primary-nav" aria-label="Main navigation">
+        <button class="nav-link active" data-page="dashboard"><span class="nav-icon">01</span>Overview</button>
+        <button class="nav-link" data-page="analysis"><span class="nav-icon">02</span>Daily analysis</button>
+        <button class="nav-link" data-page="chart"><span class="nav-icon">03</span>Price chart</button>
+        <button class="nav-link" data-page="calculator"><span class="nav-icon">04</span>Risk calculator</button>
+        <button class="nav-link" data-page="journal"><span class="nav-icon">05</span>Trade journal</button>
+        <button class="nav-link" data-page="history"><span class="nav-icon">06</span>Report history</button>
       </nav>
-      <button class="menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false">
-        <span></span><span></span>
-      </button>
-    </header>
+      <div class="sidebar-bottom">
+        <button class="nav-link" data-page="settings"><span class="nav-icon">07</span>Settings</button>
+        <div class="account-mini">
+          <span class="account-avatar">P</span>
+          <span><strong id="account-name">Private user</strong><small>PERSONAL WORKSPACE</small></span>
+          <button id="logout-button" class="icon-button" type="button" aria-label="Sign out" title="Sign out">↗</button>
+        </div>
+      </div>
+    </aside>
 
-    <main>
-      <section class="hero" aria-labelledby="hero-title">
-        <div class="hero-decoration hero-decoration-one"></div>
-        <div class="hero-decoration hero-decoration-two"></div>
-        <div class="hero-content">
-          <div class="eyebrow"><span class="status-dot"></span> YOUR eCARES HELP CENTER</div>
-          <h1 id="hero-title">How can we<br /><span>help you today?</span></h1>
-          <p>Find answers, explore helpful guides, or get in touch with our team.</p>
-          <form class="search-form" role="search">
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
-              <circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" stroke-width="1.8" />
-              <path d="m16 16 4.2 4.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-            </svg>
-            <input id="help-search" type="search" placeholder="Search for answers..." autocomplete="off" aria-label="Search help articles" />
-            <kbd>↵</kbd>
-          </form>
-          <div class="quick-searches">
-            <span>Popular:</span>
-            <button type="button" data-query="password">reset password</button>
-            <button type="button" data-query="account">account setup</button>
-            <button type="button" data-query="billing">billing</button>
-          </div>
+    <main class="main-content">
+      <header class="topbar">
+        <button id="menu-button" class="icon-button menu-button" type="button" aria-label="Open navigation">☰</button>
+        <div class="breadcrumb"><span>MARKET RESEARCH</span><span class="crumb-divider">/</span><strong id="page-title">Overview</strong></div>
+        <div class="topbar-right">
+          <span class="market-pill"><i id="market-dot"></i><span id="market-session">Checking session</span></span>
+          <span class="sast-clock" id="sast-clock">SAST --:--</span>
+          <button id="refresh-button" class="button button-quiet" type="button"><span class="refresh-glyph">↻</span> Refresh</button>
         </div>
-        <div class="hero-art" aria-hidden="true">
-          <div class="orbit orbit-outer"></div>
-          <div class="orbit orbit-inner"></div>
-          <div class="art-spark spark-one">✳</div>
-          <div class="art-spark spark-two">✦</div>
-          <div class="care-card">
-            <div class="care-card-top"><span class="tiny-mark">e</span><span class="card-dots">•••</span></div>
-            <div class="care-heart"><svg viewBox="0 0 80 74" fill="none"><path d="M40 68S7 49.4 7 24.9C7 8.9 27.1 3.2 40 19.8 52.9 3.2 73 8.9 73 24.9 73 49.4 40 68 40 68Z" fill="currentColor"/><path d="m28 37 8 8 17-18" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-            <div class="care-card-title">Here for you</div>
-            <div class="care-card-subtitle">Every step of the way</div>
-            <div class="care-progress"><span></span></div>
-            <div class="care-card-foot"><span>YOUR CARE, CONNECTED</span><span>♥</span></div>
-          </div>
-          <div class="floating-note note-top"><span class="note-icon note-check">✓</span><span><b>You're all set</b><small>Everything in one place</small></span></div>
-          <div class="floating-note note-bottom"><span class="note-icon note-chat">···</span><span><b>Real people, real help</b><small>We're happy to help</small></span></div>
-        </div>
-        <div class="hero-bottom">
-          <span>Thoughtful support for a better experience</span>
-          <span class="hero-bottom-line"></span>
-          <span>Scroll to explore <span aria-hidden="true">↓</span></span>
-        </div>
-      </section>
+      </header>
 
-      <section class="topics-section section-wrap" id="help-topics">
-        <div class="section-heading">
-          <div>
-            <div class="section-kicker">HERE TO MAKE THINGS EASIER</div>
-            <h2>What do you need help with?</h2>
+      <div class="content">
+        <section class="page active" id="page-dashboard" aria-labelledby="dashboard-title">
+          <div class="page-heading">
+            <div><p class="eyebrow">PERSONAL MARKET BRIEFING</p><h1 id="dashboard-title">GBP/USD overview</h1><p class="subheading">A measured view of the market, with risk before opportunity.</p></div>
+            <span id="today-label" class="date-label"></span>
           </div>
-          <a class="text-link" href="#popular-articles">Browse all guides <span aria-hidden="true">→</span></a>
-        </div>
-        <div class="topic-grid">
-          <a class="topic-card topic-mint" href="#popular-articles" data-topic="getting started">
-            <span class="topic-icon">
-              <svg viewBox="0 0 32 32" fill="none"><path d="M16 5 27 11v10L16 27 5 21V11l11-6Z" stroke="currentColor" stroke-width="1.8"/><path d="m11.5 16 3 3 6-7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </span>
-            <span class="topic-title">Getting started</span>
-            <span class="topic-description">Set up your eCares account and find your way around.</span>
-            <span class="topic-arrow" aria-hidden="true">↗</span>
-          </a>
-          <a class="topic-card topic-lilac" href="#popular-articles" data-topic="account">
-            <span class="topic-icon">
-              <svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="10.5" r="5" stroke="currentColor" stroke-width="1.8"/><path d="M6.5 27c.8-5.3 4.2-8 9.5-8s8.7 2.7 9.5 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-            </span>
-            <span class="topic-title">Your account</span>
-            <span class="topic-description">Manage your profile, sign-in details, and preferences.</span>
-            <span class="topic-arrow" aria-hidden="true">↗</span>
-          </a>
-          <a class="topic-card topic-peach" href="#popular-articles" data-topic="appointments">
-            <span class="topic-icon">
-              <svg viewBox="0 0 32 32" fill="none"><rect x="5.5" y="8" width="21" height="19" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M11 5v6M21 5v6M6 14h20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="m12 20 2.5 2.5L20 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </span>
-            <span class="topic-title">Appointments</span>
-            <span class="topic-description">Get help with booking, changing, or preparing for visits.</span>
-            <span class="topic-arrow" aria-hidden="true">↗</span>
-          </a>
-          <a class="topic-card topic-blue" href="#popular-articles" data-topic="billing">
-            <span class="topic-icon">
-              <svg viewBox="0 0 32 32" fill="none"><rect x="5" y="8" width="22" height="17" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M5 13h22M10 19h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-            </span>
-            <span class="topic-title">Billing & payments</span>
-            <span class="topic-description">Understand charges, payment methods, and receipts.</span>
-            <span class="topic-arrow" aria-hidden="true">↗</span>
-          </a>
-        </div>
-      </section>
-
-      <section class="articles-section" id="popular-articles">
-        <div class="section-wrap articles-inner">
-          <div class="section-heading">
-            <div>
-              <div class="section-kicker">A GOOD PLACE TO START</div>
-              <h2>Popular help articles</h2>
+          <div id="market-alert" class="notice notice-warning">
+            <strong>Market data unavailable.</strong> No price, candle or recommendation is shown until a display-authorized data source returns validated information.
+          </div>
+          <div class="market-overview">
+            <div class="price-panel panel">
+              <div class="price-panel-top"><span class="instrument-label"><span class="flag-pair">GBP/USD</span><span class="live-badge" id="feed-badge">NO FEED</span></span><span id="quote-time" class="muted small">Awaiting market data</span></div>
+              <div class="price-main-row"><div><span class="big-price" id="current-price">—</span><span class="price-change" id="quote-mode">Not connected</span></div><div class="session-copy"><span>MARKET SESSION</span><strong id="session-name">Unavailable</strong></div></div>
+              <div class="price-stats">
+                <div><span>Bid</span><strong id="bid-price">—</strong></div>
+                <div><span>Ask</span><strong id="ask-price">—</strong></div>
+                <div><span>Spread</span><strong id="spread-value">—</strong></div>
+                <div><span>Today's high</span><strong id="day-high">—</strong></div>
+                <div><span>Today's low</span><strong id="day-low">—</strong></div>
+                <div><span>Previous day high</span><strong id="previous-day-high">—</strong></div>
+                <div><span>Previous day low</span><strong id="previous-day-low">—</strong></div>
+                <div><span>Data source</span><strong id="source-name">Not configured</strong></div>
+              </div>
             </div>
-            <span class="updated-label"><span class="status-dot"></span> QUICK ANSWERS, RIGHT HERE</span>
+            <div class="signal-panel panel">
+              <div class="panel-topline"><span>DAILY PLAN</span><span class="signal-pulse"></span></div>
+              <div id="recommendation-badge" class="recommendation-badge neutral">NO TRADE</div>
+              <h2 id="market-direction">Direction unavailable</h2>
+              <p id="signal-explanation" class="signal-explanation">A recommendation requires complete, fresh market data. No setup is being assumed.</p>
+              <div class="signal-meta"><span>BIAS</span><strong id="daily-bias">Neutral</strong><span>VALID FOR</span><strong id="valid-day">Today only</strong></div>
+              <button class="text-button" type="button" data-page="analysis">Open today's analysis <span>→</span></button>
+            </div>
           </div>
-          <div class="article-list" id="article-list">
-            <a class="article-row" href="#contact" data-search="create account getting started sign up setup">
-              <span class="article-icon icon-mint"><svg viewBox="0 0 24 24" fill="none"><path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
-              <span class="article-copy"><b>How do I create my eCares account?</b><small>Getting started <span>·</span> 3 min read</small></span>
-              <span class="article-arrow" aria-hidden="true">↗</span>
-            </a>
-            <a class="article-row" href="#contact" data-search="password reset sign in login forgot account">
-              <span class="article-icon icon-lilac"><svg viewBox="0 0 24 24" fill="none"><rect x="5" y="10" width="14" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
-              <span class="article-copy"><b>Resetting your password</b><small>Your account <span>·</span> 2 min read</small></span>
-              <span class="article-arrow" aria-hidden="true">↗</span>
-            </a>
-            <a class="article-row" href="#contact" data-search="appointment book reschedule cancel visit">
-              <span class="article-icon icon-peach"><svg viewBox="0 0 24 24" fill="none"><rect x="4" y="6" width="16" height="15" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="M8 3.5v5M16 3.5v5M4 10h16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
-              <span class="article-copy"><b>Managing your appointments</b><small>Appointments <span>·</span> 4 min read</small></span>
-              <span class="article-arrow" aria-hidden="true">↗</span>
-            </a>
-            <a class="article-row" href="#contact" data-search="payment billing charge receipt invoice">
-              <span class="article-icon icon-blue"><svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="5.5" width="17" height="13" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 10h17M7 14.5h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
-              <span class="article-copy"><b>Understanding your payments</b><small>Billing & payments <span>·</span> 3 min read</small></span>
-              <span class="article-arrow" aria-hidden="true">↗</span>
-            </a>
-            <p class="no-results" id="no-results" hidden>No articles match that search. Try another term or <a href="#contact">contact our team</a>.</p>
+          <div class="dashboard-grid">
+            <section class="panel chart-preview">
+              <div class="section-heading"><div><p class="eyebrow">PRICE ACTION</p><h2>15-minute chart</h2></div><button class="text-button" type="button" data-page="chart">Full chart →</button></div>
+              <div class="chart-wrap chart-wrap-preview"><canvas id="preview-chart" aria-label="GBP/USD 15-minute candlestick chart"></canvas><div id="preview-chart-empty" class="chart-empty">Candles appear here only after a live, validated feed is connected.</div></div>
+              <div class="chart-legend"><span><i class="legend-up"></i>Bullish candle</span><span><i class="legend-down"></i>Bearish candle</span><span id="chart-update">No data</span></div>
+            </section>
+            <section class="panel levels-panel">
+              <div class="section-heading"><div><p class="eyebrow">MARKET STRUCTURE</p><h2>Key levels</h2></div><span class="subtle-tag">DAILY</span></div>
+              <div class="level-group"><span class="level-title">RESISTANCE</span><div id="resistance-levels" class="level-list"><span class="empty-inline">Awaiting data</span></div></div>
+              <div class="level-divider"></div>
+              <div class="level-group"><span class="level-title">SUPPORT</span><div id="support-levels" class="level-list"><span class="empty-inline">Awaiting data</span></div></div>
+              <div class="adr-row"><span>Average daily range (14 days)</span><strong id="adr-value">—</strong></div>
+            </section>
           </div>
-        </div>
-      </section>
+          <div class="dashboard-grid lower-grid">
+            <section class="panel risk-summary">
+              <div class="section-heading"><div><p class="eyebrow">CAPITAL PRESERVATION</p><h2>Today's risk limits</h2></div><button class="text-button" type="button" data-page="calculator">Calculator →</button></div>
+              <div class="risk-metrics"><div><span>Account balance</span><strong id="balance-summary">R450.00</strong></div><div><span>Risk per trade</span><strong id="risk-summary">R2.25</strong></div><div><span>Max daily loss</span><strong id="max-loss-summary">R4.50</strong></div><div><span>Trades taken</span><strong id="trades-count-summary">0 / 2</strong></div></div>
+              <p class="risk-footnote">Position size is capped by your risk budget and broker minimum. Do not increase risk to recover losses.</p>
+            </section>
+            <section class="panel news-panel">
+              <div class="section-heading"><div><p class="eyebrow">EVENT AWARENESS</p><h2>News risk</h2></div><span class="subtle-tag">MANUAL ONLY</span></div>
+              <p class="news-disclaimer">No free, reliable GBP/USD calendar feed is connected. Events below are entered by you; times are not independently verified.</p>
+              <div id="news-list" class="news-list"><span class="empty-inline">No manual events added.</span></div>
+              <button class="text-button" type="button" data-page="settings">Manage events →</button>
+            </section>
+          </div>
+          <p class="data-footnote">Market data and technical analysis are for education and research, not financial advice. Prices may differ from your broker. No trade is placed by this application.</p>
+        </section>
 
-      <section class="contact-section section-wrap" id="contact">
-        <div class="contact-banner">
-          <div class="contact-copy">
-            <div class="section-kicker">WE'RE JUST A MESSAGE AWAY</div>
-            <h2>Still need a hand?</h2>
-            <p>Our friendly support team is ready to help you find your way forward.</p>
-            <a class="contact-button" href="mailto:support@ecares.com">Get in touch <span aria-hidden="true">↗</span></a>
+        <section class="page" id="page-analysis" aria-labelledby="analysis-title">
+          <div class="page-heading"><div><p class="eyebrow">ONE PLAN · ONE TRADING DAY</p><h1 id="analysis-title">Daily analysis</h1><p class="subheading">A rules-based read of four timeframes. Conditions can change; stay selective.</p></div><span class="date-label" id="analysis-date"></span></div>
+          <div class="report-status panel"><div><span class="eyebrow">CURRENT RECOMMENDATION</span><div id="analysis-recommendation" class="recommendation-badge neutral">NO TRADE</div></div><div><span class="eyebrow">MARKET DIRECTION</span><strong id="analysis-direction">Unavailable</strong></div><div><span class="eyebrow">DAILY BIAS</span><strong id="analysis-bias">Neutral</strong></div><div><span class="eyebrow">REPORT DATA</span><strong id="analysis-timestamp">No current feed</strong></div></div>
+          <div class="notice notice-warning"><strong>News check required.</strong> Economic announcements are manual only. Verify GBP and USD event times from an authoritative calendar before trading.</div>
+          <section class="panel news-risk-report"><div class="section-heading"><div><p class="eyebrow">EVENT RISK</p><h2>Verified items you entered</h2></div><span class="subtle-tag">MANUAL ONLY</span></div><p id="analysis-news-summary" class="muted">No independent calendar is connected. Check an authoritative calendar before considering any setup.</p><div id="analysis-news-items" class="news-list"></div></section>
+          <div class="analysis-grid">
+            <section class="panel analysis-reasons"><div class="section-heading"><div><p class="eyebrow">WHY THIS PLAN</p><h2>Setup conditions</h2></div></div><ul id="analysis-reasons" class="reason-list"><li>Validated market data has not been received.</li></ul></section>
+            <section class="panel setup-panel"><div class="section-heading"><div><p class="eyebrow">IF CONDITIONS ALIGN</p><h2>Potential setup</h2></div></div><div class="setup-values"><div><span>Entry zone</span><strong id="entry-zone">—</strong></div><div><span>Stop-loss</span><strong id="setup-stop">—</strong></div><div><span>Take-profit</span><strong id="setup-target">—</strong></div><div><span>Planned R:R (before costs)</span><strong id="setup-rr">—</strong></div><div><span>Plan expires</span><strong id="setup-expiry">End of today (SAST)</strong></div></div><p id="setup-invalidation" class="muted">No setup is active. The plan expires at the end of today's South African trading day.</p></section>
           </div>
-          <div class="contact-illustration" aria-hidden="true">
-            <div class="contact-ring"></div>
-            <div class="contact-bubble bubble-main">e<span>♥</span></div>
-            <div class="bubble-small bubble-left">✦</div>
-            <div class="bubble-small bubble-right">•••</div>
-            <div class="bubble-shadow"></div>
+          <section class="panel indicator-panel"><div class="section-heading"><div><p class="eyebrow">TRANSPARENT INDICATORS</p><h2>Timeframe checklist</h2></div><span class="subtle-tag">CALCULATED FROM OHLC</span></div><div class="table-scroll"><table><thead><tr><th>Timeframe</th><th>Trend</th><th>EMA 50</th><th>EMA 200</th><th>RSI 14</th><th>MACD</th><th>ATR 14</th></tr></thead><tbody id="indicator-rows"><tr><td colspan="7" class="empty-cell">No completed candle data to analyse.</td></tr></tbody></table></div></section>
+          <section class="panel levels-report"><div class="section-heading"><div><p class="eyebrow">PRICE MAP</p><h2>Structure, levels and range</h2></div></div><div class="report-level-grid"><div><span>D1 market structure</span><strong id="structure-d1">—</strong></div><div><span>H4 market structure</span><strong id="structure-h4">—</strong></div><div><span>Support levels</span><strong id="report-support">—</strong></div><div><span>Resistance levels</span><strong id="report-resistance">—</strong></div><div><span>Today's high / low</span><strong id="report-today-range">—</strong></div><div><span>Previous daily high</span><strong id="report-high">—</strong></div><div><span>Previous daily low</span><strong id="report-low">—</strong></div><div><span>14-day average range</span><strong id="report-adr">—</strong></div></div></section>
+        </section>
+
+        <section class="page" id="page-chart" aria-labelledby="chart-title">
+          <div class="page-heading"><div><p class="eyebrow">VALIDATED MARKET FEED</p><h1 id="chart-title">GBP/USD chart</h1><p class="subheading">Candles are provider data, never simulated. Chart timestamps are displayed in SAST.</p></div><div class="timeframe-select" role="group" aria-label="Chart timeframe"><button class="timeframe active" data-timeframe="M15">15m</button><button class="timeframe" data-timeframe="H1">1h</button><button class="timeframe" data-timeframe="H4">4h</button><button class="timeframe" data-timeframe="D1">1D</button></div></div>
+          <section class="panel full-chart-panel"><div class="chart-toolbar"><div><strong id="chart-timeframe-title">GBP/USD · 15 minutes</strong><span id="chart-source-label">No source connected</span></div><span id="chart-last-update" class="muted small">No data</span></div><div class="chart-wrap chart-wrap-full"><canvas id="full-chart" aria-label="GBP/USD candlestick chart"></canvas><div id="full-chart-empty" class="chart-empty">No live candles to display. Connect a source with permission to display real-time FX data.</div></div><div class="chart-legend"><span><i class="legend-up"></i>Bullish</span><span><i class="legend-down"></i>Bearish</span><span>Time shown in South African Standard Time</span></div></section>
+          <div class="notice notice-info">A candle is shown only when its OHLC values pass validation and its interval is complete. A delayed or stale source cannot create a trade recommendation.</div>
+        </section>
+
+        <section class="page" id="page-calculator" aria-labelledby="calculator-title">
+          <div class="page-heading"><div><p class="eyebrow">RISK BEFORE REWARD</p><h1 id="calculator-title">Position size calculator</h1><p class="subheading">Estimates the maximum size for a planned GBP/USD stop, including spread and commission assumptions.</p></div></div>
+          <div class="calculator-layout">
+            <form id="calculator-form" class="panel calculator-form">
+              <div class="section-heading"><div><p class="eyebrow">YOUR ASSUMPTIONS</p><h2>Trade parameters</h2></div></div>
+              <div class="field-grid">
+                <label>Account balance (ZAR)<input name="balanceZar" type="number" min="1" step="0.01" value="450" required></label>
+                <label>Risk per trade (%)<input name="riskPercent" type="number" min="0.1" max="1" step="0.1" value="0.5" required></label>
+                <label>Stop distance (pips)<input name="stopPips" type="number" min="1" max="500" step="0.1" value="15" required></label>
+                <label>Spread estimate (pips)<input name="spreadPips" type="number" min="0" max="20" step="0.1" value="1.5" required></label>
+                <label>USD/ZAR conversion assumption<input name="usdZar" type="number" min="1" max="100" step="0.01" value="18" required><small>Editable starting estimate; not a live conversion. Use your broker's rate.</small></label>
+                <label>Commission per standard lot (ZAR)<input name="commissionPerStandardLotZar" type="number" min="0" step="0.01" value="0" required><small>Enter your broker's round-trip commission; zero assumes none.</small></label>
+                <label>Broker minimum size (units)<input name="minimumUnits" type="number" min="1" step="1" value="1000" required></label>
+                <label>Broker size increment (units)<input name="unitStep" type="number" min="1" step="1" value="1000" required></label>
+              </div>
+              <button class="button button-primary" type="submit">Calculate safe position size</button>
+            </form>
+            <aside class="panel calculator-result"><p class="eyebrow">RISK CHECK</p><div id="risk-result-state" class="risk-result-state">Enter a planned stop</div><div class="risk-result-line"><span>Risk budget</span><strong id="calc-risk-budget">R2.25</strong></div><div class="risk-result-line"><span>Estimated cost-adjusted stop</span><strong id="calc-cost-pips">—</strong></div><div class="risk-result-line"><span>Maximum position size</span><strong id="calc-units">—</strong></div><div class="risk-result-line"><span>Maximum standard lots</span><strong id="calc-lots">—</strong></div><div class="risk-result-line"><span>Estimated risk</span><strong id="calc-risk-zar">—</strong></div><div class="risk-result-line"><span>Broker minimum</span><strong id="calc-minimum">1,000 units</strong></div><div class="risk-result-line"><span>Minimum standard lots</span><strong id="calc-min-lots">0.010</strong></div><p id="calc-explanation" class="risk-footnote">No position size is assumed until you enter all costs and a valid stop distance.</p><div class="risk-formula"><span>Risk amount ÷ (stop + spread + commission) = maximum units</span></div></aside>
           </div>
-          <div class="response-note"><span class="status-dot"></span> Here when you need us</div>
-        </div>
-      </section>
+          <div class="notice notice-warning"><strong>Small-account check:</strong> R450 at 0.5% risks R2.25. For common broker minimum sizes, the smallest trade can exceed that budget. If so, the result stays NO TRADE—do not raise risk to make it fit.</div>
+        </section>
+
+        <section class="page" id="page-journal" aria-labelledby="journal-title">
+          <div class="page-heading"><div><p class="eyebrow">REVIEW THE PROCESS</p><h1 id="journal-title">Trade journal</h1><p class="subheading">Record entries and exits manually. PIPWISE never sends orders to a broker.</p></div><button id="open-trade-form-button" class="button button-primary" type="button">Record a trade</button></div>
+          <div class="stats-grid"><div class="panel stat-card"><span>Closed trades</span><strong id="journal-closed">0</strong></div><div class="panel stat-card"><span>Win rate</span><strong id="journal-winrate">—</strong></div><div class="panel stat-card"><span>All-time realized P/L</span><strong id="journal-pnl">R0.00</strong></div><div class="panel stat-card"><span>Today's realized P/L</span><strong id="journal-pnl-today">R0.00</strong></div><div class="panel stat-card"><span>Open positions</span><strong id="journal-open">0</strong></div></div>
+          <div id="open-position-warning" class="notice notice-warning hidden"><strong>End-of-day reminder:</strong> open positions are approaching the 22:00 SAST review time. PIPWISE cannot close trades for you.</div>
+          <form id="trade-form" class="panel trade-form hidden">
+            <div class="section-heading"><div><p class="eyebrow">MANUAL RECORD</p><h2>New journal entry</h2></div><button id="close-trade-form" class="icon-button" type="button" aria-label="Close form">×</button></div>
+            <div class="field-grid">
+              <label>Side<select name="side"><option value="BUY">BUY</option><option value="SELL">SELL</option></select></label>
+              <label>Entry price<input name="entry" type="number" min="0.00001" step="0.00001" required></label>
+              <label>Stop-loss<input name="stopLoss" type="number" min="0.00001" step="0.00001" required></label>
+              <label>Take-profit<input name="takeProfit" type="number" min="0.00001" step="0.00001" required></label>
+              <label>Position units<input name="units" type="number" min="1" step="1" required></label>
+              <label class="field-wide">Notes<textarea name="notes" rows="2" maxlength="2000" placeholder="Setup reason, execution notes, and lessons"></textarea></label>
+            </div>
+            <p class="form-note">The server checks your risk budget, daily loss limit and maximum trades before saving.</p>
+            <button class="button button-primary" type="submit">Save open trade</button>
+          </form>
+          <section class="panel table-panel"><div class="section-heading"><div><p class="eyebrow">PERSONAL RECORDS</p><h2>Entries & exits</h2></div><span class="subtle-tag">LATEST 500</span></div><div class="table-scroll"><table><thead><tr><th>Date (SAST)</th><th>Side</th><th>Entry</th><th>Stop</th><th>Target</th><th>Planned R:R</th><th>Units</th><th>Exit / P&amp;L</th><th>Status</th><th>Notes</th></tr></thead><tbody id="trade-rows"><tr><td colspan="10" class="empty-cell">No journal entries yet.</td></tr></tbody></table></div></section>
+        </section>
+
+        <section class="page" id="page-history" aria-labelledby="history-title">
+          <div class="page-heading"><div><p class="eyebrow">DAILY RECORD</p><h1 id="history-title">Report history</h1><p class="subheading">Each report is tied to its South African trading date. Older recommendations are never carried forward.</p></div></div>
+          <div class="notice notice-info">Past reports describe past conditions and are not current trade recommendations.</div>
+          <div id="history-list" class="history-list"><div class="panel empty-state">No saved reports yet. Reports are saved automatically when fresh market analysis is available.</div></div>
+        </section>
+
+        <section class="page" id="page-settings" aria-labelledby="settings-title">
+          <div class="page-heading"><div><p class="eyebrow">PRIVATE WORKSPACE</p><h1 id="settings-title">Settings</h1><p class="subheading">Account risk, broker assumptions, manually entered news and data source status.</p></div></div>
+          <form id="settings-form" class="panel settings-form">
+            <div class="section-heading"><div><p class="eyebrow">RISK PROFILE</p><h2>Account & execution assumptions</h2></div><button class="button button-primary" type="submit">Save settings</button></div>
+            <div class="field-grid">
+              <label>Account balance (ZAR)<input name="balanceZar" type="number" min="1" max="100000000" step="0.01" required></label>
+              <label>Risk per trade (%)<input name="riskPercent" type="number" min="0.1" max="1" step="0.1" required><small>Conservative default: 0.5%. Maximum configurable: 1%.</small></label>
+              <label>USD/ZAR conversion assumption<input name="usdZar" type="number" min="1" max="100" step="0.01" required><small>Editable estimate only. Update from your broker; not live FX data.</small></label>
+              <label>Broker minimum units<input name="minimumUnits" type="number" min="1" max="1000000" step="1" required></label>
+              <label>Broker size increment<input name="unitStep" type="number" min="1" max="1000000" step="1" required></label>
+              <label>Estimated spread (pips)<input name="spreadPips" type="number" min="0" max="20" step="0.1" required></label>
+              <label>Round-trip commission per standard lot (ZAR)<input name="commissionPerStandardLotZar" type="number" min="0" step="0.01" required><small>Zero assumes no commission; enter your broker's amount.</small></label>
+              <label>Maximum daily loss (%)<input name="maxDailyLossPercent" type="number" min="0.1" max="5" step="0.1" required></label>
+              <label>Maximum trades per day<input name="maxTradesPerDay" type="number" min="1" max="5" step="1" required></label>
+              <label class="field-wide">Today's manual news-risk note<textarea name="manualNewsNote" rows="3" maxlength="2000" placeholder="Write verified GBP/USD event risks or leave blank. Do not guess event times."></textarea></label>
+            </div>
+          </form>
+          <section class="panel settings-section"><div class="section-heading"><div><p class="eyebrow">NO AUTOMATIC CALENDAR</p><h2>Manual event watchlist</h2></div></div><p class="muted">Add only events and times you have verified from a reliable source. PIPWISE does not invent or independently verify calendar entries.</p>
+            <form id="news-form" class="field-grid news-form"><label>Currency<select name="currency"><option value="GBP">GBP</option><option value="USD">USD</option></select></label><label>Event<input name="title" maxlength="200" required placeholder="e.g. Central bank decision"></label><label>Event time (SAST)<input name="eventAt" type="datetime-local"></label><label>Risk<select name="risk"><option value="HIGH">High</option><option value="MEDIUM">Medium</option><option value="LOW">Low</option></select></label><div class="field-action"><button class="button button-secondary" type="submit">Add manual event</button></div></form>
+            <div id="settings-news-list" class="settings-news-list"></div>
+          </section>
+          <section class="panel settings-section"><div class="section-heading"><div><p class="eyebrow">MARKET DATA</p><h2>Provider availability</h2></div><span id="provider-status" class="subtle-tag">NOT CONFIGURED</span></div>
+            <p class="settings-copy">The server accepts a Twelve Data key only when the configured plan explicitly permits displaying the feed. Its published Basic free plan includes forex data but describes usage as <strong>non-display</strong>, so it is disabled by default and is not suitable for this visible chart. The Basic quota is 8 credits per minute and 800 per day; this app uses REST, not the trial WebSocket.</p>
+            <p class="settings-copy">No alternative free source with verified real-time GBP/USD chart-display rights was confirmed for this build. Until one is configured, prices and candles remain blank and recommendations stay NO TRADE. Never copy provider keys into this page.</p>
+            <div class="setup-steps"><strong>Private account recovery</strong><p>Password recovery uses the administrator-only reset endpoint because no email-delivery service is configured. Keep the Worker setup secret private; follow the README's reset command from your own machine.</p></div>
+          </section>
+          <div id="settings-message" class="notice hidden" role="status"></div>
+        </section>
+      </div>
+      <footer class="app-footer"><span>PIPWISE <span class="footer-dot">·</span> Educational research only</span><span>All times shown in SAST where indicated <span class="footer-dot">·</span> No trade execution</span></footer>
     </main>
-
-    <footer class="site-footer">
-      <a class="brand footer-brand" href="#" aria-label="eCares Support home">
-        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40" fill="none"><path d="M20 5.5 31.7 12v13L20 31.5 8.3 25V12L20 5.5Z" fill="currentColor" opacity=".15"/><path d="M20 5.5 31.7 12v13L20 31.5 8.3 25V12L20 5.5Z" stroke="currentColor" stroke-width="2"/><path d="M13.5 19.7h13M20 13.2v13" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></span>
-        <span class="brand-name">eCares<span>support</span></span>
-      </a>
-      <p>Care that connects. Support that cares.</p>
-      <span class="copyright">© <span id="year"></span> eCares. Here for you.</span>
-    </footer>
-    <script src="script.js"></script>
-  </body>
+  </div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+</body>
 </html>

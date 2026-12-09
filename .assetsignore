@@ -1,0 +1,12 @@
+worker.mjs
+schema.sql
+wrangler.toml
+README.md
+.assetsignore
+tests/**
+.git/**
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+.wrangler/**
