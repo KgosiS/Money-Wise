@@ -16,3 +16,8 @@ database_id = "2d0a4051-1aa5-4025-b0b7-aff55dbd443c"
 [vars]
 # Keep false unless the configured provider plan explicitly permits display use.
 TWELVE_DATA_DISPLAY_AUTHORIZED = "false"
+
+# ...
+[observability]
+enabled = false
+# ...
