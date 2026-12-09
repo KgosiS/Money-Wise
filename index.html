@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Find answers, helpful guides, and support for eCares."
+    />
+    <meta name="theme-color" content="#f8faf9" />
+    <title>eCares Support — How can we help?</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="#" aria-label="eCares Support home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" fill="none">
+            <path d="M20 5.5 31.7 12v13L20 31.5 8.3 25V12L20 5.5Z" fill="currentColor" opacity=".15" />
+            <path d="M20 5.5 31.7 12v13L20 31.5 8.3 25V12L20 5.5Z" stroke="currentColor" stroke-width="2" />
+            <path d="M13.5 19.7h13M20 13.2v13" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
+          </svg>
+        </span>
+        <span class="brand-name">eCares<span>support</span></span>
+      </a>
+      <nav class="header-nav" aria-label="Main navigation">
+        <a href="#help-topics">Help topics</a>
+        <a href="#popular-articles">Guides</a>
+        <a class="contact-link" href="#contact">Contact support <span aria-hidden="true">↗</span></a>
+      </nav>
+      <button class="menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false">
+        <span></span><span></span>
+      </button>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-decoration hero-decoration-one"></div>
+        <div class="hero-decoration hero-decoration-two"></div>
+        <div class="hero-content">
+          <div class="eyebrow"><span class="status-dot"></span> YOUR eCARES HELP CENTER</div>
+          <h1 id="hero-title">How can we<br /><span>help you today?</span></h1>
+          <p>Find answers, explore helpful guides, or get in touch with our team.</p>
+          <form class="search-form" role="search">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+              <circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" stroke-width="1.8" />
+              <path d="m16 16 4.2 4.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+            <input id="help-search" type="search" placeholder="Search for answers..." autocomplete="off" aria-label="Search help articles" />
+            <kbd>↵</kbd>
+          </form>
+          <div class="quick-searches">
+            <span>Popular:</span>
+            <button type="button" data-query="password">reset password</button>
+            <button type="button" data-query="account">account setup</button>
+            <button type="button" data-query="billing">billing</button>
+          </div>
+        </div>
+        <div class="hero-art" aria-hidden="true">
+          <div class="orbit orbit-outer"></div>
+          <div class="orbit orbit-inner"></div>
+          <div class="art-spark spark-one">✳</div>
+          <div class="art-spark spark-two">✦</div>
+          <div class="care-card">
+            <div class="care-card-top"><span class="tiny-mark">e</span><span class="card-dots">•••</span></div>
+            <div class="care-heart"><svg viewBox="0 0 80 74" fill="none"><path d="M40 68S7 49.4 7 24.9C7 8.9 27.1 3.2 40 19.8 52.9 3.2 73 8.9 73 24.9 73 49.4 40 68 40 68Z" fill="currentColor"/><path d="m28 37 8 8 17-18" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+            <div class="care-card-title">Here for you</div>
+            <div class="care-card-subtitle">Every step of the way</div>
+            <div class="care-progress"><span></span></div>
+            <div class="care-card-foot"><span>YOUR CARE, CONNECTED</span><span>♥</span></div>
+          </div>
+          <div class="floating-note note-top"><span class="note-icon note-check">✓</span><span><b>You're all set</b><small>Everything in one place</small></span></div>
+          <div class="floating-note note-bottom"><span class="note-icon note-chat">···</span><span><b>Real people, real help</b><small>We're happy to help</small></span></div>
+        </div>
+        <div class="hero-bottom">
+          <span>Thoughtful support for a better experience</span>
+          <span class="hero-bottom-line"></span>
+          <span>Scroll to explore <span aria-hidden="true">↓</span></span>
+        </div>
+      </section>
+
+      <section class="topics-section section-wrap" id="help-topics">
+        <div class="section-heading">
+          <div>
+            <div class="section-kicker">HERE TO MAKE THINGS EASIER</div>
+            <h2>What do you need help with?</h2>
+          </div>
+          <a class="text-link" href="#popular-articles">Browse all guides <span aria-hidden="true">→</span></a>
+        </div>
+        <div class="topic-grid">
+          <a class="topic-card topic-mint" href="#popular-articles" data-topic="getting started">
+            <span class="topic-icon">
+              <svg viewBox="0 0 32 32" fill="none"><path d="M16 5 27 11v10L16 27 5 21V11l11-6Z" stroke="currentColor" stroke-width="1.8"/><path d="m11.5 16 3 3 6-7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <span class="topic-title">Getting started</span>
+            <span class="topic-description">Set up your eCares account and find your way around.</span>
+            <span class="topic-arrow" aria-hidden="true">↗</span>
+          </a>
+          <a class="topic-card topic-lilac" href="#popular-articles" data-topic="account">
+            <span class="topic-icon">
+              <svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="10.5" r="5" stroke="currentColor" stroke-width="1.8"/><path d="M6.5 27c.8-5.3 4.2-8 9.5-8s8.7 2.7 9.5 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            </span>
+            <span class="topic-title">Your account</span>
+            <span class="topic-description">Manage your profile, sign-in details, and preferences.</span>
+            <span class="topic-arrow" aria-hidden="true">↗</span>
+          </a>
+          <a class="topic-card topic-peach" href="#popular-articles" data-topic="appointments">
+            <span class="topic-icon">
+              <svg viewBox="0 0 32 32" fill="none"><rect x="5.5" y="8" width="21" height="19" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M11 5v6M21 5v6M6 14h20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="m12 20 2.5 2.5L20 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <span class="topic-title">Appointments</span>
+            <span class="topic-description">Get help with booking, changing, or preparing for visits.</span>
+            <span class="topic-arrow" aria-hidden="true">↗</span>
+          </a>
+          <a class="topic-card topic-blue" href="#popular-articles" data-topic="billing">
+            <span class="topic-icon">
+              <svg viewBox="0 0 32 32" fill="none"><rect x="5" y="8" width="22" height="17" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M5 13h22M10 19h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            </span>
+            <span class="topic-title">Billing & payments</span>
+            <span class="topic-description">Understand charges, payment methods, and receipts.</span>
+            <span class="topic-arrow" aria-hidden="true">↗</span>
+          </a>
+        </div>
+      </section>
+
+      <section class="articles-section" id="popular-articles">
+        <div class="section-wrap articles-inner">
+          <div class="section-heading">
+            <div>
+              <div class="section-kicker">A GOOD PLACE TO START</div>
+              <h2>Popular help articles</h2>
+            </div>
+            <span class="updated-label"><span class="status-dot"></span> QUICK ANSWERS, RIGHT HERE</span>
+          </div>
+          <div class="article-list" id="article-list">
+            <a class="article-row" href="#contact" data-search="create account getting started sign up setup">
+              <span class="article-icon icon-mint"><svg viewBox="0 0 24 24" fill="none"><path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+              <span class="article-copy"><b>How do I create my eCares account?</b><small>Getting started <span>·</span> 3 min read</small></span>
+              <span class="article-arrow" aria-hidden="true">↗</span>
+            </a>
+            <a class="article-row" href="#contact" data-search="password reset sign in login forgot account">
+              <span class="article-icon icon-lilac"><svg viewBox="0 0 24 24" fill="none"><rect x="5" y="10" width="14" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+              <span class="article-copy"><b>Resetting your password</b><small>Your account <span>·</span> 2 min read</small></span>
+              <span class="article-arrow" aria-hidden="true">↗</span>
+            </a>
+            <a class="article-row" href="#contact" data-search="appointment book reschedule cancel visit">
+              <span class="article-icon icon-peach"><svg viewBox="0 0 24 24" fill="none"><rect x="4" y="6" width="16" height="15" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="M8 3.5v5M16 3.5v5M4 10h16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+              <span class="article-copy"><b>Managing your appointments</b><small>Appointments <span>·</span> 4 min read</small></span>
+              <span class="article-arrow" aria-hidden="true">↗</span>
+            </a>
+            <a class="article-row" href="#contact" data-search="payment billing charge receipt invoice">
+              <span class="article-icon icon-blue"><svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="5.5" width="17" height="13" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 10h17M7 14.5h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+              <span class="article-copy"><b>Understanding your payments</b><small>Billing & payments <span>·</span> 3 min read</small></span>
+              <span class="article-arrow" aria-hidden="true">↗</span>
+            </a>
+            <p class="no-results" id="no-results" hidden>No articles match that search. Try another term or <a href="#contact">contact our team</a>.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="contact-section section-wrap" id="contact">
+        <div class="contact-banner">
+          <div class="contact-copy">
+            <div class="section-kicker">WE'RE JUST A MESSAGE AWAY</div>
+            <h2>Still need a hand?</h2>
+            <p>Our friendly support team is ready to help you find your way forward.</p>
+            <a class="contact-button" href="mailto:support@ecares.com">Get in touch <span aria-hidden="true">↗</span></a>
+          </div>
+          <div class="contact-illustration" aria-hidden="true">
+            <div class="contact-ring"></div>
+            <div class="contact-bubble bubble-main">e<span>♥</span></div>
+            <div class="bubble-small bubble-left">✦</div>
+            <div class="bubble-small bubble-right">•••</div>
+            <div class="bubble-shadow"></div>
+          </div>
+          <div class="response-note"><span class="status-dot"></span> Here when you need us</div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <a class="brand footer-brand" href="#" aria-label="eCares Support home">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40" fill="none"><path d="M20 5.5 31.7 12v13L20 31.5 8.3 25V12L20 5.5Z" fill="currentColor" opacity=".15"/><path d="M20 5.5 31.7 12v13L20 31.5 8.3 25V12L20 5.5Z" stroke="currentColor" stroke-width="2"/><path d="M13.5 19.7h13M20 13.2v13" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></span>
+        <span class="brand-name">eCares<span>support</span></span>
+      </a>
+      <p>Care that connects. Support that cares.</p>
+      <span class="copyright">© <span id="year"></span> eCares. Here for you.</span>
+    </footer>
+    <script src="script.js"></script>
+  </body>
+</html>
