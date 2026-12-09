@@ -1,9 +1,9 @@
 import { analyzeMarket, normalizeCandles, southAfricaDate } from "./analysis.mjs";
 
 const SESSION_DAYS = 7;
-const MARKET_CACHE_MS = 15 * 60_000;
+const MARKET_CACHE_MS = 60_000;
 const SESSION_COOKIE = "pipwise_session";
-const QUOTE_CACHE_MS = 4 * 60_000;
+const QUOTE_CACHE_MS = 20_000;
 const DEFAULT_SETTINGS = {
   balanceZar: 450,
   riskPercent: 0.5,
@@ -18,11 +18,14 @@ const DEFAULT_SETTINGS = {
 };
 
 const TIMEFRAMES = {
-  M15: { interval: "15min", duration: 15 * 60_000 },
+  M15: { interval: "15m", duration: 15 * 60_000 },
   H1: { interval: "1h", duration: 60 * 60_000 },
   H4: { interval: "4h", duration: 4 * 60 * 60_000 },
-  D1: { interval: "1day", duration: 24 * 60 * 60_000 },
+  D1: { interval: "1d", duration: 24 * 60 * 60_000 },
 };
+const INTERVAL_TIMEFRAMES = Object.fromEntries(
+  Object.entries(TIMEFRAMES).map(([timeframe, value]) => [value.interval, timeframe])
+);
 
 function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
@@ -41,7 +44,7 @@ function secureHeaders(response) {
   headers.set("referrer-policy", "same-origin");
   headers.set("x-frame-options", "DENY");
   headers.set("permissions-policy", "camera=(), microphone=(), geolocation=()");
-  headers.set("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
+  headers.set("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://biquote.io wss://biquote.io; img-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
@@ -327,44 +330,93 @@ async function handleSettings(request, env, user) {
   return json(settings);
 }
 
-function parseQuote(body) {
-  if (!body || body.status === "error" || body.code) throw new Error(body?.message ?? "The provider returned an invalid quote.");
+export function parseBiQuote(body) {
+  if (!body || body.status === "error" || body.code) {
+    throw new Error(body?.message ?? "BiQuote returned an invalid GBP/USD quote.");
+  }
   const symbol = String(body.symbol ?? "").replace(/[^a-z]/gi, "").toUpperCase();
-  if (symbol && symbol !== "GBPUSD") throw new Error("The provider returned a quote for a different currency pair.");
+  if (symbol !== "GBPUSD") throw new Error("BiQuote returned a quote for a different currency pair.");
   const bid = Number(body.bid);
   const ask = Number(body.ask);
-  const last = Number(body.close ?? body.price);
+  const mid = Number(body.mid);
+  const providerSpread = body.spread == null ? NaN : Number(body.spread);
+  const quoteAgeSeconds = body.quoteAgeSeconds == null ? NaN : Number(body.quoteAgeSeconds);
+  const high = body.high == null ? NaN : Number(body.high);
+  const low = body.low == null ? NaN : Number(body.low);
   if (Number.isFinite(bid) && bid > 0 && Number.isFinite(ask) && ask > 0 && ask < bid) {
-    throw new Error("The provider returned a crossed GBP/USD quote.");
+    throw new Error("BiQuote returned a crossed GBP/USD quote.");
   }
-  const timestampValue = body.timestamp ?? body.datetime;
-  const numericTimestamp = Number(timestampValue);
-  const hasUnixTimestamp = Number.isFinite(numericTimestamp) &&
-    (typeof timestampValue === "number" || /^\d{10,13}$/.test(String(timestampValue)));
-  const quoteTimestamp = hasUnixTimestamp
-    ? (numericTimestamp > 1e12 ? numericTimestamp : numericTimestamp * 1000)
-    : Date.parse(timestampValue);
-  const price = Number.isFinite(bid) && Number.isFinite(ask) ? (bid + ask) / 2 : last;
-  if (!Number.isFinite(price) || price <= 0) throw new Error("The provider quote did not contain a valid GBP/USD price.");
+  const quoteTimestamp = Date.parse(body.timestamp);
+  const price = Number.isFinite(mid) && mid > 0
+    ? mid
+    : Number.isFinite(bid) && bid > 0 && Number.isFinite(ask) && ask > 0
+      ? (bid + ask) / 2
+      : NaN;
+  if (!Number.isFinite(price)) throw new Error("BiQuote did not return a valid GBP/USD mid price.");
+  const marketState = body.marketState === "open" ? "open" : body.marketState === "closed" ? "closed" : "unknown";
   return {
     bid: Number.isFinite(bid) && bid > 0 ? bid : null,
     ask: Number.isFinite(ask) && ask > 0 ? ask : null,
     price,
-    spread: Number.isFinite(bid) && Number.isFinite(ask) && ask >= bid ? ask - bid : null,
+    spread: Number.isFinite(bid) && Number.isFinite(ask) && ask >= bid
+      ? ask - bid
+      : Number.isFinite(providerSpread) && providerSpread >= 0 ? providerSpread : null,
     quoteTimestamp: Number.isFinite(quoteTimestamp) ? quoteTimestamp : null,
+    source: typeof body.source === "string" ? body.source : null,
+    marketState,
+    stale: body.stale === true || quoteAgeSeconds > 300,
+    quoteAgeSeconds: Number.isFinite(quoteAgeSeconds) ? quoteAgeSeconds : null,
+    lastQuoteAt: typeof body.lastQuoteAt === "string" ? body.lastQuoteAt : null,
+    high: Number.isFinite(high) && high > 0 ? high : null,
+    low: Number.isFinite(low) && low > 0 ? low : null,
   };
 }
 
-async function providerRequest(path, params, env) {
-  const url = new URL(`https://api.twelvedata.com/${path}`);
+function providerCandleResponse(body, timeframe) {
+  const interval = TIMEFRAMES[timeframe].interval;
+  const symbol = String(body?.symbol ?? "").replace(/[^a-z]/gi, "").toUpperCase();
+  if (symbol !== "GBPUSD" || body.interval !== interval || !Array.isArray(body.bars)) {
+    throw new Error(`BiQuote returned an invalid ${timeframe} candle response.`);
+  }
+  return {
+    candles: normalizeCandles(body.bars, timeframe),
+    forming: body.bars.find((bar) => bar && bar.isOpen === true) ?? null,
+  };
+}
+
+function normalizeFormingCandle(row, timeframe, now = Date.now()) {
+  const duration = TIMEFRAMES[timeframe]?.duration;
+  const timestamp = Date.parse(row?.openTime);
+  const open = Number(row?.open);
+  const high = Number(row?.high);
+  const low = Number(row?.low);
+  const close = Number(row?.close);
+  const volume = Number(row?.volume ?? 0);
+  if (row?.isOpen !== true || !duration || !Number.isFinite(timestamp) ||
+      timestamp > now || timestamp + duration <= now ||
+      ![open, high, low, close, volume].every(Number.isFinite) ||
+      Math.min(open, high, low, close) <= 0 ||
+      high < Math.max(open, close, low) || low > Math.min(open, close, high) || volume < 0) {
+    return null;
+  }
+  return { time: Math.floor(timestamp / 1000), timestamp, open, high, low, close, volume, forming: true };
+}
+
+async function providerRequest(path, params = {}) {
+  const url = new URL(path, "https://biquote.io");
   for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value);
-  url.searchParams.set("apikey", env.TWELVE_DATA_API_KEY);
   const response = await fetch(url, { headers: { accept: "application/json" } });
-  const body = await response.json();
-  if (!response.ok || body.status === "error" || body.code) {
-    const message = body.message ?? `Market data provider returned HTTP ${response.status}.`;
-    const failure = new Error(message);
-    failure.status = response.status === 429 || body.code === 429 ? 429 : 502;
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error(`BiQuote returned an unreadable response (HTTP ${response.status}).`);
+  }
+  if (!response.ok || body?.error || body?.message && !Array.isArray(body.bars)) {
+    const failure = new Error(body?.message ?? `BiQuote returned HTTP ${response.status}.`);
+    failure.status = response.status === 429 || response.status === 503 ? response.status : 502;
+    const retryAfter = Number(response.headers.get("retry-after"));
+    if (Number.isFinite(retryAfter) && retryAfter > 0) failure.retryAfter = retryAfter;
     throw failure;
   }
   return body;
@@ -377,6 +429,24 @@ async function cachedProviderData(cacheKey, load, env, maxAge = MARKET_CACHE_MS)
   if (cached && now - cached.fetched_at < maxAge) {
     return { data: JSON.parse(cached.payload_json), fetchedAt: cached.fetched_at, stale: false };
   }
+  const cooldown = await env.DB.prepare("SELECT payload_json, fetched_at FROM market_cache WHERE cache_key = ?")
+    .bind("biquote:cooldown").first();
+  if (cooldown && cooldown.fetched_at > now) {
+    const retryAfter = Math.max(1, Math.ceil((cooldown.fetched_at - now) / 1000));
+    if (cached) {
+      return {
+        data: JSON.parse(cached.payload_json),
+        fetchedAt: cached.fetched_at,
+        stale: true,
+        error: "BiQuote requested a retry delay; using the last cached response.",
+        retryAfter,
+      };
+    }
+    const failure = new Error("BiQuote requested a retry delay; retry after the supplied interval.");
+    failure.status = JSON.parse(cooldown.payload_json).status ?? 429;
+    failure.retryAfter = retryAfter;
+    throw failure;
+  }
   try {
     const data = await load();
     await env.DB.prepare(
@@ -384,9 +454,42 @@ async function cachedProviderData(cacheKey, load, env, maxAge = MARKET_CACHE_MS)
     ).bind(cacheKey, JSON.stringify(data), now).run();
     return { data, fetchedAt: now, stale: false };
   } catch (cause) {
+    if (cause.status === 429 || cause.status === 503) {
+      const retryAfter = Math.max(1, cause.retryAfter ?? 60);
+      const until = Date.now() + retryAfter * 1000;
+      await env.DB.prepare(
+        "INSERT INTO market_cache (cache_key, payload_json, fetched_at) VALUES (?, ?, ?) ON CONFLICT(cache_key) DO UPDATE SET payload_json = excluded.payload_json, fetched_at = excluded.fetched_at"
+      ).bind("biquote:cooldown", JSON.stringify({ retryAfter, status: cause.status }), until).run();
+    }
     if (!cached) throw cause;
-    return { data: JSON.parse(cached.payload_json), fetchedAt: cached.fetched_at, stale: true, error: cause.message };
+    return {
+      data: JSON.parse(cached.payload_json),
+      fetchedAt: cached.fetched_at,
+      stale: true,
+      error: cause.message,
+      retryAfter: cause.retryAfter ?? null,
+    };
   }
+}
+
+async function storeCandles(env, timeframe, candles) {
+  if (!candles.length) return;
+  const statements = candles.map((candle) => env.DB.prepare(
+    "INSERT INTO market_candles (timeframe, candle_timestamp, open, high, low, close, volume, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(timeframe, candle_timestamp) DO UPDATE SET open = excluded.open, high = excluded.high, low = excluded.low, close = excluded.close, volume = excluded.volume, updated_at = excluded.updated_at WHERE open != excluded.open OR high != excluded.high OR low != excluded.low OR close != excluded.close OR volume != excluded.volume"
+  ).bind(timeframe, candle.timestamp, candle.open, candle.high, candle.low, candle.close, candle.volume, new Date().toISOString()));
+  for (let index = 0; index < statements.length; index += 100) {
+    await env.DB.batch(statements.slice(index, index + 100));
+  }
+}
+
+async function storedCandles(env, timeframe) {
+  const result = await env.DB.prepare(
+    "SELECT candle_timestamp, open, high, low, close, volume FROM market_candles WHERE timeframe = ? ORDER BY candle_timestamp DESC LIMIT 500"
+  ).bind(timeframe).all();
+  return normalizeCandles(result.results.map((row) => ({
+    datetime: new Date(Number(row.candle_timestamp)).toISOString(),
+    ...row,
+  })).reverse(), timeframe);
 }
 
 function newYorkMarketOpen(now) {
@@ -404,64 +507,82 @@ function newYorkMarketOpen(now) {
 }
 
 async function handleMarket(env) {
-  if (env.TWELVE_DATA_DISPLAY_AUTHORIZED !== "true") {
-    return error("No free GBP/USD intraday source with confirmed display rights is configured. The Twelve Data Basic tier does not permit displaying its feed.", 503);
-  }
-  if (!env.TWELVE_DATA_API_KEY) return error("The server-side market-data provider key is not configured.", 503);
   try {
     const keys = ["quote", ...Object.keys(TIMEFRAMES)];
-    const results = await Promise.all(keys.map((key) => cachedProviderData(key, async () => {
-      if (key === "quote") return parseQuote(await providerRequest("quote", { symbol: "GBP/USD" }, env));
+    const results = await Promise.all(keys.map((key) => cachedProviderData(`biquote:${key}`, async () => {
+      if (key === "quote") return parseBiQuote(await providerRequest("/api/GBPUSD"));
       const { interval } = TIMEFRAMES[key];
-      const response = await providerRequest("time_series", {
-        symbol: "GBP/USD",
-        interval,
-        outputsize: "300",
-        timezone: "UTC",
-      }, env);
-      const responseSymbol = String(response.meta?.symbol ?? "").replace(/[^a-z]/gi, "").toUpperCase();
-      if (responseSymbol && responseSymbol !== "GBPUSD") {
-        throw new Error(`The provider returned the wrong currency pair for ${key}.`);
-      }
-      if (response.meta?.interval && response.meta.interval !== interval) {
-        throw new Error(`The provider returned an unexpected ${key} interval.`);
-      }
-      if (!Array.isArray(response.values)) throw new Error(`The provider returned no ${key} candles.`);
-      return response.values;
+      return providerCandleResponse(await providerRequest(`/api/GBPUSD/ohlc`, { interval, limit: "1000" }), key);
     }, env, key === "quote" ? QUOTE_CACHE_MS : MARKET_CACHE_MS)));
 
     const byKey = Object.fromEntries(keys.map((key, index) => [key, results[index]]));
     const now = Date.now();
-    const candles = Object.fromEntries(Object.keys(TIMEFRAMES).map((key) => [
-      key,
-      normalizeCandles(byKey[key].data, key, now),
-    ]));
+    const candles = {};
+    const forming = {};
+    for (const timeframe of Object.keys(TIMEFRAMES)) {
+      const rows = byKey[timeframe].data.candles;
+      await storeCandles(env, timeframe, rows);
+      candles[timeframe] = await storedCandles(env, timeframe);
+      forming[timeframe] = normalizeFormingCandle(byKey[timeframe].data.forming, timeframe, now);
+    }
     const quote = byKey.quote.data;
     const quoteAge = quote.quoteTimestamp == null ? Infinity : now - quote.quoteTimestamp;
     const candleAge = candles.M15.at(-1) ? now - candles.M15.at(-1).timestamp : Infinity;
     const cacheStale = results.some((result) => result.stale);
-    const fresh = !cacheStale && quoteAge >= 0 && quoteAge <= 5 * 60_000 && candleAge <= 45 * 60_000;
-    const analysis = analyzeMarket(candles, { now, marketOpen: newYorkMarketOpen(now) });
+    const marketOpen = quote.marketState === "open" && newYorkMarketOpen(now);
+    const fresh = !cacheStale && !quote.stale && marketOpen &&
+      quoteAge >= 0 && quoteAge <= 5 * 60_000 && candleAge >= 0 && candleAge <= 45 * 60_000;
+    const analysis = analyzeMarket(candles, { now, marketOpen });
     if (!fresh) {
       analysis.recommendation = "NO TRADE";
-      analysis.reasons = ["The live quote or latest complete candle is stale, or the provider timestamp is unavailable."];
-      analysis.stale = true;
+      analysis.reasons = quote.marketState === "closed"
+        ? ["The GBP/USD market is closed. The displayed price is the provider's last indicative quote; no trade is available."]
+        : ["The indicative quote or latest complete candle is stale, or the provider timestamp is unavailable."];
+      analysis.stale = !marketOpen || quote.stale || quoteAge > 5 * 60_000 || candleAge > 45 * 60_000;
     }
+    const retryAfter = results.find((result) => result.retryAfter)?.retryAfter;
     return json({
       symbol: "GBP/USD",
-      source: "Twelve Data",
+      source: "BiQuote",
       quote,
       candles,
+      forming,
       fetchedAt: new Date(Math.min(...results.map((result) => result.fetchedAt))).toISOString(),
       quoteTimestamp: quote.quoteTimestamp == null ? null : new Date(quote.quoteTimestamp).toISOString(),
-      freshness: fresh ? "LIVE" : "STALE",
+      freshness: quote.marketState === "closed" ? "CLOSED" : fresh ? "LIVE" : "STALE",
       cacheStale,
       providerNote: results.find((result) => result.error)?.error ?? null,
+      retryAfter: retryAfter ?? null,
+      history: {
+        counts: Object.fromEntries(Object.entries(candles).map(([timeframe, rows]) => [timeframe, rows.length])),
+        required: { M15: 50, H1: 210, H4: 210, D1: 210 },
+      },
+      disclaimer: "Indicative market data by BiQuote; upstream data may be delayed, incomplete or incorrect and may differ from your broker.",
       analysis,
-    });
+    }, 200, retryAfter ? { "retry-after": String(retryAfter) } : {});
   } catch (cause) {
-    return error(cause.message || "Market data could not be retrieved.", cause.status ?? 502);
+    return json(
+      { error: cause.message || "Market data could not be retrieved." },
+      cause.status ?? 502,
+      cause.retryAfter ? { "retry-after": String(cause.retryAfter) } : {}
+    );
   }
+}
+
+async function handleStreamCandle(request, env) {
+  if (request.method !== "POST") return error("Method not allowed.", 405);
+  if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
+  let body;
+  try { body = await readJson(request); } catch (cause) { return error(cause.message); }
+  const symbol = String(body?.symbol ?? "").replace(/[^a-z]/gi, "").toUpperCase();
+  const timeframe = INTERVAL_TIMEFRAMES[body?.interval];
+  if (symbol !== "GBPUSD" || !timeframe || !body.candle || body.candle.isOpen === true) {
+    return error("A completed GBP/USD candle with a supported interval is required.");
+  }
+  const normalized = normalizeCandles([body.candle], timeframe);
+  if (normalized.length !== 1) return error("BiQuote candle values or timestamp did not pass validation.");
+  await storeCandles(env, timeframe, normalized);
+  return json({ stored: true, timeframe, timestamp: normalized[0].timestamp });
 }
 
 async function handleReports(request, env, user) {
@@ -648,6 +769,7 @@ async function route(request, env) {
 
   const user = await requireUser(request, env);
   if (!user) return error("Authentication required.", 401);
+  if (path === "/api/market/candles") return handleStreamCandle(request, env);
   if (path === "/api/settings") return handleSettings(request, env, user);
   if (path === "/api/reports") return handleReports(request, env, user);
   if (path === "/api/trades") return handleTrades(request, env, user);

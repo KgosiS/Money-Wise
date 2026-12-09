@@ -110,6 +110,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .market-pill i { width: 6px; height: 6px; border-radius: 50%; background: #e0a957; box-shadow: 0 0 9px #e0a95755; }
 .market-pill i.open { background: #41c796; box-shadow: 0 0 9px #41c79666; }
 .sast-clock { color: #78889d; font-size: 9px; font-variant-numeric: tabular-nums; }
+.stream-status { color: #d3b778; font-size: 8px; font-weight: 680; letter-spacing: .08em; white-space: nowrap; }
+.stream-status.connected { color: #69cba7; }
+.stream-status.disconnected { color: #d88488; }
+.data-source-note { margin: 10px 0 14px; color: #8b9bb0; font-size: 9px; line-height: 1.55; }
+.data-source-note span { color: #b7c8dc; }
 .menu-button { display: none; }
 .content { width: min(100%, 1500px); margin: 0 auto; padding: 28px 29px 20px; }
 .page { display: none; }

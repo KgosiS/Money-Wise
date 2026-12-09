@@ -74,6 +74,20 @@ CREATE TABLE IF NOT EXISTS market_cache (
   fetched_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS market_candles (
+  timeframe TEXT NOT NULL CHECK (timeframe IN ('M15', 'H1', 'H4', 'D1')),
+  candle_timestamp INTEGER NOT NULL,
+  open REAL NOT NULL,
+  high REAL NOT NULL,
+  low REAL NOT NULL,
+  close REAL NOT NULL,
+  volume REAL NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (timeframe, candle_timestamp)
+);
+
+CREATE INDEX IF NOT EXISTS idx_market_candles_time ON market_candles(timeframe, candle_timestamp DESC);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_trades_user_day ON trades(user_id, trading_day);
 CREATE INDEX IF NOT EXISTS idx_reports_user_day ON reports(user_id, trading_day);

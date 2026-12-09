@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker from "../worker.mjs";
+import worker, { parseBiQuote } from "../worker.mjs";
 
 const env = {
   DB: {
@@ -11,7 +11,7 @@ const env = {
 };
 
 test("private API data routes reject requests without a session", async () => {
-  for (const path of ["/api/auth/me", "/api/market", "/api/settings", "/api/reports", "/api/trades", "/api/news"]) {
+  for (const path of ["/api/auth/me", "/api/market", "/api/market/candles", "/api/settings", "/api/reports", "/api/trades", "/api/news"]) {
     const response = await worker.fetch(new Request(`https://pipwise.example${path}`), env);
     assert.equal(response.status, 401, path);
     assert.equal((await response.json()).error, "Authentication required.", path);
@@ -23,7 +23,7 @@ test("API responses include security headers", async () => {
   const response = await worker.fetch(new Request("https://pipwise.example/api/auth/me"), env);
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
   assert.equal(response.headers.get("x-frame-options"), "DENY");
-  assert.match(response.headers.get("content-security-policy"), /default-src 'self'/);
+  assert.match(response.headers.get("content-security-policy"), /connect-src 'self' https:\/\/biquote\.io wss:\/\/biquote\.io/);
 });
 
 test("account setup rejects requests without a same-origin browser request", async () => {
@@ -45,4 +45,126 @@ test("malformed login payloads are rejected before database access", async () =>
     body: "null",
   }), env);
   assert.equal(response.status, 400);
+});
+
+test("BiQuote quote parsing preserves indicative status and rejects other symbols", () => {
+  const quote = parseBiQuote({
+    symbol: "GBPUSD",
+    bid: 1.25,
+    ask: 1.2501,
+    mid: 1.25005,
+    spread: 0.0001,
+    timestamp: "2026-12-09T12:00:00Z",
+    marketState: "closed",
+    stale: true,
+    quoteAgeSeconds: 600,
+    source: "Broker 1",
+  });
+  assert.equal(quote.price, 1.25005);
+  assert.equal(quote.marketState, "closed");
+  assert.equal(quote.stale, true);
+  assert.equal(quote.source, "Broker 1");
+  assert.throws(() => parseBiQuote({
+    symbol: "EURUSD",
+    bid: 1.25,
+    ask: 1.2501,
+    mid: 1.25005,
+    timestamp: "2026-12-09T12:00:00Z",
+  }), /different currency pair/);
+  assert.throws(() => parseBiQuote({
+    symbol: "GBPUSD",
+    bid: 1.2502,
+    ask: 1.2501,
+    mid: 1.25015,
+    timestamp: "2026-12-09T12:00:00Z",
+  }), /crossed/);
+});
+
+test("market endpoint persists provider closed bars and excludes forming bars from analysis", async (t) => {
+  const cache = new Map();
+  const candles = new Map();
+  const now = Date.now();
+  const token = "market-route-session";
+  const database = {
+    prepare(sql) {
+      let params = [];
+      return {
+        bind(...values) {
+          params = values;
+          return {
+            async first() {
+              if (sql.includes("sessions JOIN users")) return { id: 1, username: "private" };
+              if (sql.startsWith("SELECT payload_json")) return cache.get(params[0]) ?? null;
+              return null;
+            },
+            async all() {
+              if (sql.startsWith("SELECT candle_timestamp")) {
+                return {
+                  results: (candles.get(params[0]) ?? [])
+                    .sort((a, b) => b.candle_timestamp - a.candle_timestamp)
+                    .slice(0, 500),
+                };
+              }
+              return { results: [] };
+            },
+            async run() {
+              if (sql.startsWith("INSERT INTO market_cache")) {
+                cache.set(params[0], { payload_json: params[1], fetched_at: params[2] });
+              }
+              return { success: true };
+            },
+            params: () => params,
+            sql,
+          };
+        },
+      };
+    },
+    async batch(statements) {
+      for (const statement of statements) {
+        const [timeframe, timestamp, open, high, low, close, volume] = statement.params();
+        const rows = candles.get(timeframe) ?? [];
+        const existing = rows.find((row) => row.candle_timestamp === timestamp);
+        const row = { candle_timestamp: timestamp, open, high, low, close, volume };
+        if (existing) Object.assign(existing, row);
+        else rows.push(row);
+        candles.set(timeframe, rows);
+      }
+      return [];
+    },
+  };
+  const durationFor = { "15m": 15 * 60_000, "1h": 60 * 60_000, "4h": 4 * 60 * 60_000, "1d": 24 * 60 * 60_000 };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = new URL(input);
+    if (url.pathname === "/api/GBPUSD") {
+      return Response.json({
+        symbol: "GBPUSD", bid: 1.25, ask: 1.2501, mid: 1.25005,
+        spread: 0.0001, timestamp: new Date(now).toISOString(),
+        marketState: "open", stale: false, quoteAgeSeconds: 0, source: "Test upstream",
+      });
+    }
+    const interval = url.searchParams.get("interval");
+    const duration = durationFor[interval];
+    const openTime = Math.floor(now / duration) * duration;
+    return Response.json({
+      symbol: "GBPUSD",
+      interval,
+      bars: [
+        { openTime: new Date(openTime).toISOString(), open: 1.25, high: 1.251, low: 1.249, close: 1.2505, volume: 0, isOpen: true },
+        { openTime: new Date(openTime - duration).toISOString(), open: 1.25, high: 1.251, low: 1.249, close: 1.2505, volume: 0, isOpen: false },
+      ],
+    });
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const response = await worker.fetch(new Request("https://pipwise.example/api/market", {
+    headers: { cookie: `pipwise_session=${token}` },
+  }), { DB: database });
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.source, "BiQuote");
+  assert.equal(payload.candles.H1.length, 1);
+  assert.equal(payload.forming.H1.forming, true);
+  assert.equal(payload.analysis.recommendation, "NO TRADE");
+  assert.match(payload.analysis.reasons[0], /Not enough complete candles/);
+  assert.equal((candles.get("H1") ?? []).length, 1);
 });

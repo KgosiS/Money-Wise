@@ -32,8 +32,15 @@ const state = {
   news: [],
   timeframe: "M15",
   loading: false,
+  streamConnected: false,
 };
 let toastTimer;
+let marketRefreshPromise;
+let marketSocket;
+let streamReconnectTimer;
+let streamGeneration = 0;
+let streamAttempts = 0;
+let quoteRenderTimer;
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -64,6 +71,7 @@ async function api(path, options = {}) {
 }
 
 function showAuth(message = "") {
+  stopMarketStream();
   state.user = null;
   $("#application").classList.add("hidden");
   $("#auth-screen").classList.remove("hidden");
@@ -83,6 +91,7 @@ function showApplication(user) {
   $("#application").classList.remove("hidden");
   navigate(location.hash.slice(1) || "dashboard");
   refreshAll();
+  startMarketStream();
 }
 
 function showToast(message) {
@@ -146,9 +155,7 @@ function displaySession() {
   };
   const london = partsFor("Europe/London");
   const newYork = partsFor("America/New_York");
-  const closed = newYork.weekday === "Sat" ||
-    (newYork.weekday === "Sun" && newYork.hour < 17) ||
-    (newYork.weekday === "Fri" && newYork.hour >= 17);
+  const closed = !forexSessionOpen(now);
   let session = "Quiet / off-session";
   if (london.hour >= 8 && london.hour < 17 && newYork.hour >= 8 && newYork.hour < 17) session = "London + New York";
   else if (london.hour >= 8 && london.hour < 17) session = "London session";
@@ -163,6 +170,18 @@ function displaySession() {
     minute: "2-digit",
     hourCycle: "h23",
   }).format(now)}`;
+}
+
+function forexSessionOpen(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    weekday: "short",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const weekday = parts.find((part) => part.type === "weekday")?.value;
+  const hour = Number(parts.find((part) => part.type === "hour")?.value);
+  return weekday !== "Sat" && !(weekday === "Sun" && hour < 17) && !(weekday === "Fri" && hour >= 17);
 }
 
 function navigate(page) {
@@ -195,18 +214,35 @@ function validateMarketPayload(payload) {
   for (const timeframe of ["M15", "H1", "H4", "D1"]) {
     if (!Array.isArray(payload.candles[timeframe])) throw new Error(`Missing ${timeframe} candles.`);
     payload.candles[timeframe] = payload.candles[timeframe].filter((candle) =>
+      candle && typeof candle === "object" &&
       Number.isFinite(candle.timestamp) &&
       [candle.open, candle.high, candle.low, candle.close].every((value) => Number.isFinite(Number(value))) &&
       Number(candle.low) > 0 &&
       Number(candle.high) >= Math.max(Number(candle.open), Number(candle.close), Number(candle.low)) &&
       Number(candle.low) <= Math.min(Number(candle.open), Number(candle.close), Number(candle.high))
     );
+    if (payload.forming?.[timeframe]) {
+      const candle = payload.forming[timeframe];
+      if (!Number.isFinite(candle.timestamp) ||
+          ![candle.open, candle.high, candle.low, candle.close].every((value) => Number.isFinite(Number(value))) ||
+          Number(candle.low) <= 0 ||
+          Number(candle.high) < Math.max(Number(candle.open), Number(candle.close), Number(candle.low)) ||
+          Number(candle.low) > Math.min(Number(candle.open), Number(candle.close), Number(candle.high))) {
+        payload.forming[timeframe] = null;
+      }
+    }
   }
   return payload;
 }
 
 function currentAnalysis(market) {
   const base = structuredClone(market.analysis);
+  if (market.freshness === "CLOSED" || !forexSessionOpen()) {
+    base.recommendation = "NO TRADE";
+    base.stale = true;
+    base.reasons = ["The GBP/USD market is closed. The displayed price is the provider's last indicative quote; no trade is available."];
+    return base;
+  }
   if (market.freshness !== "LIVE" || market.cacheStale || !market.quote?.quoteTimestamp) {
     base.recommendation = "NO TRADE";
     base.stale = true;
@@ -223,7 +259,9 @@ function currentAnalysis(market) {
     base.reasons = ["The proposed stop distance is unavailable; no position size was calculated."];
     return base;
   }
-  const spreadPips = Number(state.settings.spreadPips);
+  const spreadPips = Number.isFinite(market.quote?.spread)
+    ? Number(market.quote.spread) / 0.0001
+    : Number(state.settings.spreadPips);
   const sizing = calculateForSettings(stopPips, spreadPips);
   base.risk = { ...sizing, stopPips, spreadPips };
   if (sizing.positionTooLarge) {
@@ -243,18 +281,44 @@ function currentAnalysis(market) {
   return base;
 }
 
-async function refreshAll() {
+async function refreshMarketData({ saveReport = true } = {}) {
+  if (!state.user) return;
+  if (marketRefreshPromise) return marketRefreshPromise;
+  marketRefreshPromise = (async () => {
+    try {
+      const payload = validateMarketPayload(await api("/market"));
+      state.market = payload;
+      state.analysis = currentAnalysis(payload);
+      renderMarket();
+      if (saveReport && payload.freshness === "LIVE" && !payload.cacheStale) await saveDailyReport();
+    } catch (cause) {
+      state.market = null;
+      state.analysis = null;
+      if (cause.status === 401) showAuth("Your session has expired. Please sign in again.");
+      else renderUnavailable(cause.message);
+    }
+  })();
+  try {
+    await marketRefreshPromise;
+  } finally {
+    marketRefreshPromise = null;
+  }
+}
+
+async function refreshAll({ includeMarket = true } = {}) {
   if (!state.user || state.loading) return;
   state.loading = true;
   $("#refresh-button").disabled = true;
   $("#refresh-button").classList.add("is-loading");
-  const [settings, reports, trades, news, market] = await Promise.allSettled([
+  const requests = [
     api("/settings"),
     api("/reports"),
     api("/trades"),
     api("/news"),
-    api("/market"),
-  ]);
+  ];
+  if (includeMarket) requests.push(refreshMarketData({ saveReport: false }));
+  const results = await Promise.allSettled(requests);
+  const [settings, reports, trades, news] = results;
   if (settings.status === "fulfilled") {
     state.settings = { ...DEFAULT_SETTINGS, ...settings.value };
     populateSettings();
@@ -266,28 +330,193 @@ async function refreshAll() {
   if (reports.status === "fulfilled") state.reports = reports.value;
   if (trades.status === "fulfilled") state.trades = trades.value;
   if (news.status === "fulfilled") state.news = news.value;
-  if (market.status === "fulfilled") {
-    try {
-      state.market = validateMarketPayload(market.value);
-      state.analysis = currentAnalysis(state.market);
-      renderMarket();
-      if (state.market.freshness === "LIVE" && !state.market.cacheStale) await saveDailyReport();
-    } catch (cause) {
-      state.market = null;
-      state.analysis = null;
-      renderUnavailable(cause.message);
-    }
-  } else {
-    state.market = null;
-    state.analysis = null;
-    renderUnavailable(market.reason.message);
-  }
   renderSettings();
   renderReports();
   renderTrades();
   updateNewsViews();
   renderRiskSummary();
+  if (includeMarket && state.market?.freshness === "LIVE" && !state.market.cacheStale) await saveDailyReport();
   finishRefresh();
+}
+
+function setStreamStatus(text, stateName = "", detail = "") {
+  const status = $("#stream-status");
+  status.textContent = text;
+  status.className = `stream-status ${stateName}`.trim();
+  status.title = detail;
+  setText("#provider-status", state.streamConnected ? "SIGNALR CONNECTED" : "REST AVAILABLE");
+}
+
+function stopMarketStream() {
+  streamGeneration += 1;
+  clearTimeout(streamReconnectTimer);
+  streamReconnectTimer = null;
+  state.streamConnected = false;
+  if (marketSocket) {
+    const socket = marketSocket;
+    marketSocket = null;
+    socket.close();
+  }
+  setStreamStatus("STREAM OFFLINE", "disconnected");
+}
+
+function startMarketStream() {
+  if (!state.user) return;
+  streamGeneration += 1;
+  streamAttempts = 0;
+  setStreamStatus("CONNECTING", "");
+  connectMarketStream(streamGeneration);
+}
+
+function scheduleStreamReconnect(generation, detail = "Market stream interrupted; retrying.") {
+  if (!state.user || generation !== streamGeneration) return;
+  state.streamConnected = false;
+  setStreamStatus("RECONNECTING", "disconnected", detail);
+  clearTimeout(streamReconnectTimer);
+  const delay = Math.min(30_000, 1000 * (2 ** Math.min(streamAttempts, 5)));
+  streamAttempts += 1;
+  streamReconnectTimer = setTimeout(() => connectMarketStream(generation), delay);
+}
+
+function signalRInvoke(socket, target, args) {
+  socket.send(`${JSON.stringify({ type: 1, target, arguments: args })}\u001e`);
+}
+
+async function connectMarketStream(generation) {
+  if (!state.user || generation !== streamGeneration) return;
+  try {
+    const response = await fetch("https://biquote.io/hubs/tick/negotiate?negotiateVersion=1", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    if (!response.ok) throw new Error(`SignalR negotiation failed (${response.status}).`);
+    const negotiation = await response.json();
+    if (typeof negotiation.connectionToken !== "string" || generation !== streamGeneration) {
+      throw new Error("BiQuote did not return a valid stream connection token.");
+    }
+    const socket = new WebSocket(
+      `wss://biquote.io/hubs/tick?id=${encodeURIComponent(negotiation.connectionToken)}`
+    );
+    marketSocket = socket;
+    let handshakeComplete = false;
+    socket.addEventListener("open", () => {
+      socket.send('{"protocol":"json","version":1}\u001e');
+    });
+    socket.addEventListener("message", (event) => {
+      for (const frame of String(event.data).split("\u001e").filter(Boolean)) {
+        let packet;
+        try {
+          packet = JSON.parse(frame);
+        } catch {
+          socket.close();
+          return;
+        }
+        if (!handshakeComplete) {
+          if (packet.error) {
+            socket.close();
+            return;
+          }
+          handshakeComplete = true;
+          state.streamConnected = true;
+          setStreamStatus("STREAM CONNECTED", "connected");
+          setTimeout(() => {
+            if (marketSocket === socket && state.streamConnected) streamAttempts = 0;
+          }, 30_000);
+          signalRInvoke(socket, "Subscribe", [["GBPUSD"]]);
+          for (const interval of ["15m", "1h", "4h", "1d"]) {
+            signalRInvoke(socket, "SubscribeCandles", [["GBPUSD"], interval]);
+          }
+          refreshMarketData();
+          continue;
+        }
+        if (packet.type === 1 && Array.isArray(packet.arguments)) {
+          if (packet.target === "ReceiveTick") updateMarketTick(packet.arguments[0]);
+          if (packet.target === "ReceiveCandle") persistStreamCandle(packet.arguments[0]);
+        } else if (packet.type === 7) {
+          socket.close();
+          return;
+        }
+      }
+    });
+    socket.addEventListener("close", (event) => {
+      if (marketSocket === socket) marketSocket = null;
+      scheduleStreamReconnect(generation, event.reason || `Stream closed (${event.code}); retrying.`);
+    });
+    socket.addEventListener("error", () => socket.close());
+  } catch (cause) {
+    scheduleStreamReconnect(generation, cause.message || "SignalR negotiation failed; retrying.");
+  }
+}
+
+function updateMarketTick(tick) {
+  if (!state.user || !state.market || String(tick?.symbol ?? "").toUpperCase() !== "GBPUSD") return;
+  if (!forexSessionOpen()) return;
+  const timestamp = Date.parse(tick.timestamp);
+  const now = Date.now();
+  const bid = Number(tick.bid);
+  const ask = Number(tick.ask);
+  const mid = Number(tick.mid);
+  const price = Number.isFinite(mid) && mid > 0 ? mid :
+    Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask >= bid ? (bid + ask) / 2 : NaN;
+  if (!Number.isFinite(timestamp) || timestamp > now + 10_000 || now - timestamp > 5 * 60_000 || !Number.isFinite(price)) return;
+  const oldTimestamp = Date.parse(state.market.quoteTimestamp ?? "");
+  if (Number.isFinite(oldTimestamp) && timestamp < oldTimestamp - 1000) return;
+  state.market.quote = {
+    ...state.market.quote,
+    bid: Number.isFinite(bid) && bid > 0 ? bid : null,
+    ask: Number.isFinite(ask) && ask > 0 ? ask : null,
+    price,
+    spread: Number.isFinite(bid) && Number.isFinite(ask) && ask >= bid
+      ? ask - bid
+      : Number.isFinite(Number(tick.spread)) && Number(tick.spread) >= 0 ? Number(tick.spread) : null,
+    quoteTimestamp: timestamp,
+    marketState: "open",
+    stale: false,
+    quoteAgeSeconds: Math.max(0, Math.floor((now - timestamp) / 1000)),
+    source: tick.source ?? state.market.quote.source,
+  };
+  state.market.quoteTimestamp = new Date(timestamp).toISOString();
+  state.market.fetchedAt = new Date(now).toISOString();
+  state.market.freshness = "LIVE";
+  for (const [timeframe, duration] of Object.entries({
+    M15: 15 * 60_000,
+    H1: 60 * 60_000,
+    H4: 4 * 60 * 60_000,
+    D1: 24 * 60 * 60_000,
+  })) {
+    const forming = state.market.forming?.[timeframe];
+    if (!forming) continue;
+    const openTime = Math.floor(timestamp / duration) * duration;
+    if (forming.timestamp === openTime) {
+      forming.high = Math.max(forming.high, price);
+      forming.low = Math.min(forming.low, price);
+      forming.close = price;
+    } else if (forming.timestamp < openTime) {
+      state.market.forming[timeframe] = null;
+    }
+  }
+  state.analysis = currentAnalysis(state.market);
+  if (!quoteRenderTimer) {
+    quoteRenderTimer = setTimeout(() => {
+      quoteRenderTimer = null;
+      if (state.user && state.market) renderMarket();
+    }, 250);
+  }
+}
+
+async function persistStreamCandle(candle) {
+  if (!state.user || String(candle?.symbol ?? "").toUpperCase() !== "GBPUSD") return;
+  try {
+    await api("/market/candles", {
+      method: "POST",
+      body: JSON.stringify({ symbol: "GBPUSD", interval: candle.interval, candle }),
+    });
+    await refreshMarketData();
+  } catch (cause) {
+    if (cause.status === 401) showAuth("Your session has expired. Please sign in again.");
+    else showToast(`A closed provider candle was not saved: ${cause.message}`);
+  }
 }
 
 function finishRefresh() {
@@ -342,7 +571,8 @@ function renderUnavailable(message) {
   setText("#day-low", "—");
   setText("#previous-day-high", "—");
   setText("#previous-day-low", "—");
-  setText("#source-name", "Not configured");
+  setText("#source-name", "BiQuote unavailable");
+  setText("#history-readiness", message);
   setText("#session-name", "Unavailable");
   setText("#recommendation-badge", "NO TRADE");
   $("#recommendation-badge").className = "recommendation-badge neutral";
@@ -383,16 +613,19 @@ function renderMarket() {
   const market = state.market;
   const analysis = state.analysis;
   const live = market.freshness === "LIVE" && !market.cacheStale;
+  const closed = market.freshness === "CLOSED";
   $("#market-alert").classList.toggle("hidden", live);
   if (!live) {
-    $("#market-alert").textContent = market.providerNote
-      ? `Market feed is stale. No trade recommendation is available. Provider: ${market.providerNote}`
-      : "Market feed is stale or delayed. No trade recommendation is available.";
+    $("#market-alert").textContent = closed
+      ? "The GBP/USD market is closed. Showing BiQuote's last indicative quote; no trade recommendation is available."
+      : market.providerNote
+        ? `Market data is stale or delayed. No trade recommendation is available. Provider: ${market.providerNote}`
+        : "Market data is stale or delayed. No trade recommendation is available.";
   }
-  $("#feed-badge").textContent = live ? "LIVE DATA" : "STALE DATA";
+  $("#feed-badge").textContent = closed ? "MARKET CLOSED" : live ? "FRESH · INDICATIVE" : "STALE / DELAYED";
   $("#feed-badge").className = `live-badge ${live ? "" : "stale"}`;
   setText("#current-price", formatPrice(market.quote.price));
-  setText("#quote-mode", live ? "Provider timestamp verified" : "Not current; no signal");
+  setText("#quote-mode", live ? "Recent provider quote; indicative" : "Not current; no signal");
   setText("#quote-time", market.quoteTimestamp ? `Updated ${formatSast(market.quoteTimestamp)}` : "Provider timestamp unavailable");
   setText("#bid-price", formatPrice(market.quote.bid));
   setText("#ask-price", formatPrice(market.quote.ask));
@@ -403,10 +636,22 @@ function renderMarket() {
   setText("#day-low", formatPrice(analysis.levels.todayLow));
   setText("#previous-day-high", formatPrice(analysis.levels.previousDayHigh));
   setText("#previous-day-low", formatPrice(analysis.levels.previousDayLow));
-  setText("#source-name", market.source);
+  setText("#source-name", market.quote.source ? `${market.source} · ${market.quote.source}` : market.source);
   setText("#chart-update", market.fetchedAt ? `Received ${formatSast(market.fetchedAt)}` : "No data");
-  setText("#chart-source-label", `${market.source} · ${market.freshness.toLowerCase()}`);
+  setText("#chart-source-label", `${market.source} · ${market.freshness.toLowerCase()} · indicative`);
   setText("#chart-last-update", market.fetchedAt ? `Received ${formatSast(market.fetchedAt)}` : "No data");
+  const counts = market.history?.counts ?? {};
+  const required = market.history?.required ?? {};
+  const short = ["M15", "H1", "H4", "D1"].filter((timeframe) =>
+    Number(counts[timeframe] ?? 0) < Number(required[timeframe] ?? 0)
+  );
+  const hasCandleGaps = analysis.reasons?.some((reason) => /missing-candle gaps/i.test(reason));
+  setText("#history-readiness", short.length
+    ? `History building from closed provider candles. ${short.map((timeframe) =>
+      `${timeframe} ${counts[timeframe] ?? 0}/${required[timeframe] ?? "?"}`).join(" · ")}; analysis stays NO TRADE until ready.`
+    : hasCandleGaps
+      ? "Candle gaps were detected; the history count is not considered analysis-ready. NO TRADE."
+      : "All timeframe history minimums are met; signal rules still require fresh, aligned conditions.");
   updateRecommendation(analysis);
   renderAnalysis(analysis);
   renderLevels(analysis.levels.resistances ?? analysis.levels.resistance ?? [], analysis.levels.supports ?? analysis.levels.support ?? []);
@@ -583,16 +828,25 @@ function drawCandlestick(canvas, candles) {
     const open = Number(candle.open);
     const close = Number(candle.close);
     const bullish = close >= open;
+    const forming = candle.forming === true;
     context.strokeStyle = bullish ? "#41c796" : "#ef7379";
     context.fillStyle = bullish ? "#41c796" : "#ef7379";
     context.lineWidth = 1;
+    context.setLineDash(forming ? [2, 2] : []);
     context.beginPath();
     context.moveTo(x, y(Number(candle.high)));
     context.lineTo(x, y(Number(candle.low)));
     context.stroke();
+    context.setLineDash([]);
     const bodyTop = Math.min(y(open), y(close));
     const bodyHeight = Math.max(1, Math.abs(y(open) - y(close)));
-    context.fillRect(x - candleWidth / 2, bodyTop, candleWidth, bodyHeight);
+    if (forming) {
+      context.setLineDash([2, 2]);
+      context.strokeRect(x - candleWidth / 2, bodyTop, candleWidth, bodyHeight);
+      context.setLineDash([]);
+    } else {
+      context.fillRect(x - candleWidth / 2, bodyTop, candleWidth, bodyHeight);
+    }
   });
   const last = visible.at(-1);
   const lastY = y(Number(last.close));
@@ -618,14 +872,21 @@ function drawCandlestick(canvas, candles) {
 
 function drawCharts() {
   const timeframe = state.timeframe;
-  const candles = state.market?.candles?.[timeframe] ?? [];
-  const previewCandles = state.market?.candles?.M15 ?? [];
+  const candles = chartCandles(timeframe);
+  const previewCandles = chartCandles("M15");
   setCanvasState("#preview-chart", "#preview-chart-empty", previewCandles);
   setCanvasState("#full-chart", "#full-chart-empty", candles);
   if (previewCandles.length > 1) drawCandlestick($("#preview-chart"), previewCandles);
   if (candles.length > 1) drawCandlestick($("#full-chart"), candles);
   const labels = { M15: "15 minutes", H1: "1 hour", H4: "4 hours", D1: "1 day" };
   setText("#chart-timeframe-title", `GBP/USD · ${labels[timeframe]}`);
+}
+
+function chartCandles(timeframe) {
+  const closed = state.market?.candles?.[timeframe] ?? [];
+  const forming = state.market?.forming?.[timeframe];
+  if (!forming || (closed.at(-1) && forming.timestamp <= closed.at(-1).timestamp)) return closed;
+  return [...closed, forming];
 }
 
 function renderRiskSummary() {
@@ -654,8 +915,7 @@ function populateSettings() {
 
 function renderSettings() {
   populateSettings();
-  const providerConfigured = $("#feed-badge").textContent !== "NO FEED";
-  $("#provider-status").textContent = providerConfigured ? "CONNECTED" : "NOT CONFIGURED";
+  $("#provider-status").textContent = state.streamConnected ? "SIGNALR CONNECTED" : "REST AVAILABLE";
   renderNewsList($("#settings-news-list"), state.news, true);
 }
 
@@ -1047,8 +1307,14 @@ async function initialize() {
   $("#register-form").addEventListener("submit", submitRegistration);
   $("#refresh-button").addEventListener("click", refreshAll);
   setInterval(() => {
-    if (state.user) refreshAll();
+    if (state.user) refreshAll({ includeMarket: !state.streamConnected });
   }, 5 * 60_000);
+  setInterval(() => {
+    if (state.user && state.streamConnected && state.market?.freshness === "LIVE" &&
+        Date.now() - Date.parse(state.market.quoteTimestamp ?? "") > 5 * 60_000) {
+      refreshMarketData();
+    }
+  }, 30_000);
   $("#logout-button").addEventListener("click", logout);
   $("#menu-button").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
   $("#settings-form").addEventListener("submit", submitSettings);

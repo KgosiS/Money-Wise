@@ -35,6 +35,17 @@ test("normalization discards malformed and still-open candles", () => {
   assert.equal(normalized[0].timestamp, Date.parse("2026-12-09T11:45:00Z"));
 });
 
+test("BiQuote openTime candles retain only validated closed bars", () => {
+  const now = Date.parse("2026-12-09T12:14:59Z");
+  const normalized = normalizeCandles([
+    { openTime: "2026-12-09T11:45:00Z", open: 1.25, high: 1.26, low: 1.24, close: 1.255, isOpen: false },
+    { openTime: "2026-12-09T12:00:00Z", open: 1.25, high: 1.26, low: 1.24, close: 1.255, isOpen: true },
+    { openTime: "2026-12-09T11:30:00Z", open: 1.25, high: 1.24, low: 1.23, close: 1.255, isOpen: false },
+  ], "M15", now);
+  assert.equal(normalized.length, 1);
+  assert.equal(normalized[0].timestamp, Date.parse("2026-12-09T11:45:00Z"));
+});
+
 test("incomplete timeframe data always returns NO TRADE", () => {
   const report = analyzeMarket({ D1: [], H4: [], H1: [], M15: [] });
   assert.equal(report.recommendation, "NO TRADE");

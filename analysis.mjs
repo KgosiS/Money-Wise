@@ -7,7 +7,9 @@ export function normalizeCandles(rows, timeframe, now = Date.now()) {
 
   const candles = new Map();
   for (const row of rows) {
-    const time = Date.parse(row.datetime ?? row.time);
+    if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+    if (row.isOpen === true) continue;
+    const time = Date.parse(row.openTime ?? row.datetime ?? row.time);
     const open = Number(row.open);
     const high = Number(row.high);
     const low = Number(row.low);
