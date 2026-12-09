@@ -96,16 +96,26 @@ async function digest(value) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
 }
 
+
 async function derivePassword(password, salt) {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+
   const bits = await crypto.subtle.deriveBits({
     name: "PBKDF2",
     hash: "SHA-256",
     salt,
-    iterations: 310_000,
+    iterations: 100_000,
   }, key, 256);
+
   return new Uint8Array(bits);
 }
+
 
 function equalBytes(left, right) {
   if (left.length !== right.length) return false;
