@@ -8,7 +8,9 @@ import worker from "../worker.mjs";
 function createD1(db) {
   const prepare = (sql) => {
     let values = [];
-    return {
+    const statement = {
+      sql,
+      get values() { return values; },
       bind(...params) {
         values = params;
         return this;
@@ -23,8 +25,25 @@ function createD1(db) {
         return db.prepare(sql).run(...values);
       },
     };
+    return statement;
   };
-  return { prepare };
+  return {
+    prepare,
+    async batch(statements) {
+      const results = [];
+      db.exec("BEGIN");
+      try {
+        for (const statement of statements) {
+          results.push(db.prepare(statement.sql).run(...statement.values));
+        }
+        db.exec("COMMIT");
+        return results.map((result) => ({ meta: { changes: Number(result.changes) } }));
+      } catch (cause) {
+        db.exec("ROLLBACK");
+        throw cause;
+      }
+    },
+  };
 }
 
 async function passwordHash(password, salt) {
@@ -68,15 +87,41 @@ test("platform authorization enforces subscriptions, roles and per-user settings
     const suspendedCustomer = Number(insertCustomer.run("suspended-customer", "suspended@example.test", "suspended", new Date().toISOString()).lastInsertRowid);
     const now = new Date().toISOString();
     const addSubscription = db.prepare(
-      "INSERT INTO subscriptions (id, user_id, plan_key, provider, status, current_period_start, current_period_end, created_at, updated_at) VALUES (?, ?, 'monthly', 'paystack', 'active', ?, ?, ?, ?)"
+      `INSERT INTO subscriptions
+        (id, user_id, plan_key, plan_version, accepted_plan_name, accepted_interval_months,
+         accepted_amount_minor, accepted_currency, price_accepted_at, terms_version, terms_accepted_at,
+         risk_disclosure_version, risk_disclosure_accepted_at, provider, status, current_period_start,
+         current_period_end, created_at, updated_at)
+       VALUES (?, ?, 'monthly', 1, 'Monthly', 1, 14900, 'ZAR', ?, 'terms-v1', ?, 'risk-v1', ?, 'example-provider', 'active', ?, ?, ?, ?)`
     );
     for (const [userId, end] of [
       [activeCustomer, new Date(Date.now() + 60_000).toISOString()],
       [expiredCustomer, new Date(Date.now() - 60_000).toISOString()],
       [suspendedCustomer, new Date(Date.now() + 60_000).toISOString()],
     ]) {
-      addSubscription.run(`subscription-${userId}`, userId, now, end, now, now);
+      addSubscription.run(`subscription-${userId}`, userId, now, now, now, now, end, now, now);
     }
+    db.prepare(
+      `INSERT INTO payment_records
+        (id, provider, provider_reference, customer_email, plan_key, amount_minor, currency, status,
+         user_id, subscription_id, created_at, verified_at)
+       VALUES ('successful-payment', 'test', 'success-ref', 'active@example.test', 'monthly', 14900, 'ZAR',
+         'successful', ?, ?, ?, ?)`
+    ).run(activeCustomer, `subscription-${activeCustomer}`, now, now);
+    db.prepare(
+      `INSERT INTO payment_records
+        (id, provider, provider_reference, customer_email, plan_key, amount_minor, currency, status,
+         created_at)
+       VALUES ('failed-payment', 'test', 'failed-ref', 'active@example.test', 'monthly', 14900, 'ZAR',
+         'failed', ?)`
+    ).run(now);
+    db.prepare(
+      `INSERT INTO payment_records
+        (id, provider, provider_reference, customer_email, plan_key, amount_minor, currency, status,
+         refund_amount_minor, refunded_at, verified_at, created_at)
+       VALUES ('refunded-payment', 'test', 'refund-ref', 'active@example.test', 'monthly', 14900, 'ZAR',
+         'partially_refunded', 2500, ?, ?, ?)`
+    ).run(now, now, now);
 
     const sessions = [
       ["operator-session", 1],
@@ -110,7 +155,14 @@ test("platform authorization enforces subscriptions, roles and per-user settings
 
     const adminResponse = await fetch("/admin/summary", "operator-session");
     assert.equal(adminResponse.status, 200);
-    assert.equal((await adminResponse.json()).customers, 3);
+    const adminSummary = await adminResponse.json();
+    assert.equal(adminSummary.customers, 3);
+    assert.equal(adminSummary.revenue_month_minor, 27300);
+    assert.equal(adminSummary.revenue_year_minor, 27300);
+    assert.equal(adminSummary.refunds_month_minor, 2500);
+    assert.equal(adminSummary.failed_payments, 1);
+    assert.equal(adminSummary.upcoming_renewals, 2);
+    assert.equal((await fetch("/admin/payments", "operator-session")).status, 200);
 
     const activeSettings = await fetch("/settings", "active-session");
     assert.equal(activeSettings.status, 200);
@@ -123,7 +175,77 @@ test("platform authorization enforces subscriptions, roles and per-user settings
     assert.equal(plansResponse.status, 200);
     const plans = await plansResponse.json();
     assert.equal(plans.length, 2);
-    assert.ok(plans.every((plan) => plan.amountMinor === null && !plan.enabled && !plan.checkoutEnabled));
+    assert.equal(plans.find((plan) => plan.planKey === "monthly").amountMinor, 14900);
+    assert.equal(plans.find((plan) => plan.planKey === "annual").amountMinor, 149000);
+    assert.ok(plans.every((plan) => plan.enabled && !plan.checkoutEnabled));
+
+    const createPlanResponse = await worker.fetch(new Request("https://pipwise.example/api/admin/plans", {
+      method: "POST",
+      headers: {
+        origin: "https://pipwise.example",
+        "content-type": "application/json",
+        cookie: "pipwise_session=operator-session",
+      },
+      body: JSON.stringify({
+        planKey: "quarterly",
+        name: "Quarterly",
+        description: "Three months of access.",
+        intervalMonths: 3,
+        amountMinor: 39900,
+        enabled: true,
+        features: ["Research workspace"],
+      }),
+    }), env);
+    assert.equal(createPlanResponse.status, 201);
+    assert.equal((await createPlanResponse.json()).version, 1);
+
+    const draftPlanResponse = await worker.fetch(new Request("https://pipwise.example/api/admin/plans", {
+      method: "POST",
+      headers: {
+        origin: "https://pipwise.example",
+        "content-type": "application/json",
+        cookie: "pipwise_session=operator-session",
+      },
+      body: JSON.stringify({
+        planKey: "draft-plan",
+        name: "Draft",
+        description: "Not available publicly.",
+        intervalMonths: 1,
+        amountMinor: null,
+        enabled: false,
+        features: [],
+      }),
+    }), env);
+    assert.equal(draftPlanResponse.status, 201);
+
+    const updatePlanResponse = await worker.fetch(new Request("https://pipwise.example/api/admin/plans/monthly", {
+      method: "PUT",
+      headers: {
+        origin: "https://pipwise.example",
+        "content-type": "application/json",
+        cookie: "pipwise_session=operator-session",
+      },
+      body: JSON.stringify({
+        name: "Monthly",
+        description: "Future price update only.",
+        intervalMonths: 1,
+        amountMinor: 19900,
+        enabled: true,
+        features: ["Research workspace"],
+      }),
+    }), env);
+    assert.equal(updatePlanResponse.status, 200);
+    assert.equal((await updatePlanResponse.json()).version, 2);
+    assert.equal(db.prepare(
+      "SELECT accepted_amount_minor FROM subscriptions WHERE user_id = ?"
+    ).get(activeCustomer).accepted_amount_minor, 14900);
+    assert.equal(db.prepare(
+      "SELECT COUNT(*) AS count FROM plan_price_history WHERE plan_key = 'monthly'"
+    ).get().count, 2);
+    const updatedPublicPlans = await (await fetch("/plans")).json();
+    assert.ok(updatedPublicPlans.some((plan) => plan.planKey === "quarterly"));
+    assert.ok(!updatedPublicPlans.some((plan) => plan.planKey === "draft-plan"));
+    assert.equal(updatedPublicPlans.find((plan) => plan.planKey === "monthly").amountMinor, 19900);
   } finally {
     db.close();
   }

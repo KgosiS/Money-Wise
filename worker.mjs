@@ -842,11 +842,8 @@ function adminAuditStatement(env, user, action, subjectId = null, details = {}) 
   ).bind(user.id, action, subjectId, JSON.stringify(details), new Date().toISOString());
 }
 
-async function publicPlans(env) {
-  const rows = await env.DB.prepare(
-    "SELECT plan_key, name, description, interval_months, currency, amount_minor, features_json, enabled FROM plans ORDER BY interval_months"
-  ).all();
-  return rows.results.map((plan) => ({
+function serializePlan(plan) {
+  return {
     planKey: plan.plan_key,
     name: plan.name,
     description: plan.description,
@@ -855,8 +852,39 @@ async function publicPlans(env) {
     amountMinor: plan.amount_minor,
     features: JSON.parse(plan.features_json),
     enabled: Boolean(plan.enabled),
+    version: plan.version,
     checkoutEnabled: false,
-  }));
+  };
+}
+
+async function publicPlans(env) {
+  const rows = await env.DB.prepare(
+    "SELECT plan_key, name, description, interval_months, currency, amount_minor, features_json, enabled, version FROM plans WHERE enabled = 1 ORDER BY interval_months, plan_key"
+  ).all();
+  return rows.results.map(serializePlan);
+}
+
+async function adminPlans(env) {
+  const rows = await env.DB.prepare(
+    "SELECT plan_key, name, description, interval_months, currency, amount_minor, features_json, enabled, version FROM plans ORDER BY interval_months, plan_key"
+  ).all();
+  return rows.results.map(serializePlan);
+}
+
+function validPlanKey(value) {
+  return typeof value === "string" && /^[a-z0-9][a-z0-9_-]{1,39}$/.test(value);
+}
+
+function validPlanDetails(body) {
+  return isRecord(body) &&
+    typeof body.name === "string" && body.name.trim().length > 0 && body.name.trim().length <= 80 &&
+    typeof body.description === "string" && body.description.trim().length <= 240 &&
+    Number.isInteger(body.intervalMonths) && body.intervalMonths >= 1 && body.intervalMonths <= 36 &&
+    (body.amountMinor === null || Number.isSafeInteger(body.amountMinor) && body.amountMinor > 0) &&
+    typeof body.enabled === "boolean" &&
+    Array.isArray(body.features) && body.features.length <= 20 &&
+    body.features.every((feature) => typeof feature === "string" && feature.trim().length > 0 && feature.length <= 120) &&
+    (!body.enabled || body.amountMinor !== null);
 }
 
 async function publicSiteSettings(env) {
@@ -866,6 +894,31 @@ async function publicSiteSettings(env) {
   return Object.fromEntries(rows.results.map((row) => [row.setting_key, row.setting_value]));
 }
 
+/*
+ * Plan versions are immutable once copied to plan_price_history. Subscriptions
+ * also retain their accepted price so a later catalog edit cannot reprice them.
+ */
+async function recordPlanVersion(env, user, planKey, nextVersion, plan, planStatement) {
+  const statements = [];
+  if (planStatement) statements.push(planStatement);
+  statements.push(
+    env.DB.prepare(
+      `INSERT INTO plan_price_history
+        (plan_key, version, name, description, interval_months, currency, amount_minor, features_json, enabled, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, 'ZAR', ?, ?, ?, ?, ?)`
+    ).bind(planKey, nextVersion, plan.name, plan.description, plan.intervalMonths, plan.amountMinor,
+      JSON.stringify(plan.features), Number(plan.enabled), user.id, new Date().toISOString()),
+    adminAuditStatement(env, user, nextVersion === 1 ? "plan.created" : "plan.updated", null, {
+      planKey,
+      version: nextVersion,
+      amountMinor: plan.amountMinor,
+      intervalMonths: plan.intervalMonths,
+      enabled: plan.enabled,
+    }),
+  );
+  return env.DB.batch(statements);
+}
+
 async function adminRoute(request, env, user) {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -873,6 +926,11 @@ async function adminRoute(request, env, user) {
 
   if (path === "/api/admin/summary" && request.method === "GET") {
     const now = new Date().toISOString();
+    const monthStart = new Date();
+    monthStart.setUTCDate(1);
+    monthStart.setUTCHours(0, 0, 0, 0);
+    const yearStart = new Date(Date.UTC(new Date().getUTCFullYear(), 0, 1));
+    const renewalsCutoff = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
     const summary = await env.DB.prepare(
       `SELECT
          (SELECT COUNT(*) FROM users WHERE role = 'customer') AS customers,
@@ -882,8 +940,14 @@ async function adminRoute(request, env, user) {
          (SELECT COUNT(*) FROM subscriptions WHERE status = 'expired' OR (status = 'active' AND current_period_end <= ?)) AS expired_subscriptions,
          (SELECT COUNT(*) FROM subscriptions WHERE status = 'cancelled') AS cancelled_subscriptions,
          (SELECT COUNT(*) FROM payment_records WHERE status = 'pending') AS pending_payments,
-         (SELECT COUNT(*) FROM webhook_events WHERE result = 'failed') AS failed_webhooks`
-    ).bind(now, now).first();
+         (SELECT COUNT(*) FROM webhook_events WHERE result = 'failed') AS failed_webhooks,
+         (SELECT COALESCE(SUM(CASE WHEN status = 'partially_refunded' THEN amount_minor - COALESCE(refund_amount_minor, 0) ELSE amount_minor END), 0) FROM payment_records WHERE status IN ('successful', 'partially_refunded') AND verified_at >= ? AND verified_at <= ?) AS revenue_month_minor,
+         (SELECT COALESCE(SUM(CASE WHEN status = 'partially_refunded' THEN amount_minor - COALESCE(refund_amount_minor, 0) ELSE amount_minor END), 0) FROM payment_records WHERE status IN ('successful', 'partially_refunded') AND verified_at >= ? AND verified_at <= ?) AS revenue_year_minor,
+         (SELECT COALESCE(SUM(COALESCE(refund_amount_minor, amount_minor)), 0) FROM payment_records WHERE status IN ('refunded', 'partially_refunded') AND refunded_at >= ? AND refunded_at <= ?) AS refunds_month_minor,
+         (SELECT COUNT(*) FROM payment_records WHERE status = 'failed') AS failed_payments,
+         (SELECT COUNT(*) FROM subscriptions WHERE status = 'active' AND cancel_at_period_end = 0 AND current_period_end > ? AND current_period_end <= ?) AS upcoming_renewals`
+    ).bind(now, now, monthStart.toISOString(), now, yearStart.toISOString(), now,
+      monthStart.toISOString(), now, now, renewalsCutoff).first();
     return json(summary);
   }
 
@@ -918,7 +982,8 @@ async function adminRoute(request, env, user) {
   if (path === "/api/admin/payments" && request.method === "GET") {
     const rows = await env.DB.prepare(
       `SELECT id, customer_email AS email, provider_reference AS reference, plan_key AS planKey,
-         amount_minor AS amountMinor, currency, status, created_at AS createdAt, verified_at AS verifiedAt
+         amount_minor AS amountMinor, currency, status, refund_amount_minor AS refundAmountMinor,
+         receipt_url AS receiptUrl, created_at AS createdAt, verified_at AS verifiedAt
        FROM payment_records ORDER BY created_at DESC LIMIT 250`
     ).all();
     return json(rows.results);
@@ -939,35 +1004,88 @@ async function adminRoute(request, env, user) {
   }
 
   if (path === "/api/admin/plans" && request.method === "GET") {
-    return json(await publicPlans(env));
+    return json(await adminPlans(env));
   }
 
-  if (path === "/api/admin/plans" && request.method === "PUT") {
+  if (path === "/api/admin/plans" && request.method === "POST") {
     if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
     let body;
     try { body = await readJson(request); } catch (cause) { return error(cause.message); }
-    if (!isRecord(body) || !["monthly", "annual"].includes(body.planKey) ||
-        !(body.amountMinor === null || Number.isSafeInteger(body.amountMinor) && body.amountMinor > 0) ||
-        typeof body.enabled !== "boolean" ||
-        typeof body.description !== "string" || body.description.trim().length > 240 ||
-        !Array.isArray(body.features) || body.features.length > 20 ||
-        body.features.some((feature) => typeof feature !== "string" || !feature.trim() || feature.length > 120)) {
-      return error("Enter a plan, description, positive ZAR price or leave it unset, enabled flag, and up to 20 short features.");
+    if (!isRecord(body) || !validPlanKey(body.planKey) || !validPlanDetails(body)) {
+      return error("Enter a valid plan key, name, description, 1–36 month interval, positive ZAR price (or leave unset for a disabled plan), enabled flag, and up to 20 short features.");
     }
-    if (body.enabled && body.amountMinor === null) return error("Set a plan price before enabling that plan.");
+    const now = new Date().toISOString();
+    const plan = {
+      name: body.name.trim(),
+      description: body.description.trim(),
+      intervalMonths: body.intervalMonths,
+      amountMinor: body.amountMinor,
+      enabled: body.enabled,
+      features: body.features.map((feature) => feature.trim()),
+    };
+    try {
+      await recordPlanVersion(env, user, body.planKey, 1, plan, env.DB.prepare(
+        "INSERT INTO plans (plan_key, name, description, interval_months, currency, amount_minor, features_json, enabled, version, created_at, updated_at) VALUES (?, ?, ?, ?, 'ZAR', ?, ?, ?, 1, ?, ?)"
+      ).bind(body.planKey, plan.name, plan.description, plan.intervalMonths, plan.amountMinor,
+        JSON.stringify(plan.features), Number(plan.enabled), now, now));
+    } catch (cause) {
+      if (cause?.message?.includes("UNIQUE constraint failed: plans.plan_key")) {
+        return error("A plan with that key already exists.", 409);
+      }
+      throw cause;
+    }
+    return json((await adminPlans(env)).find((item) => item.planKey === body.planKey), 201);
+  }
+
+  const planMatch = path.match(/^\/api\/admin\/plans\/([a-z0-9][a-z0-9_-]{1,39})$/);
+  if (planMatch && request.method === "PUT") {
+    if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
+    let body;
+    try { body = await readJson(request); } catch (cause) { return error(cause.message); }
+    if (!validPlanDetails(body)) {
+      return error("Enter a name, description, 1–36 month interval, positive ZAR price (or leave unset for a disabled plan), enabled flag, and up to 20 short features.");
+    }
+    const planKey = planMatch[1];
+    const current = await env.DB.prepare(
+      "SELECT version FROM plans WHERE plan_key = ?"
+    ).bind(planKey).first();
+    if (!current) return error("Subscription plan was not found.", 404);
+    const nextVersion = current.version + 1;
+    const now = new Date().toISOString();
+    const plan = {
+      name: body.name.trim(),
+      description: body.description.trim(),
+      intervalMonths: body.intervalMonths,
+      amountMinor: body.amountMinor,
+      enabled: body.enabled,
+      features: body.features.map((feature) => feature.trim()),
+    };
     const result = await env.DB.batch([
       env.DB.prepare(
-        "UPDATE plans SET amount_minor = ?, enabled = ?, description = ?, features_json = ?, updated_at = ? WHERE plan_key = ?"
-      ).bind(body.amountMinor, Number(body.enabled), body.description.trim(),
-        JSON.stringify(body.features.map((feature) => feature.trim())), new Date().toISOString(), body.planKey),
-      adminAuditStatement(env, user, "plan.updated", null, {
-        planKey: body.planKey,
-        amountMinor: body.amountMinor,
-        enabled: body.enabled,
-      }),
+        "UPDATE plans SET name = ?, description = ?, interval_months = ?, amount_minor = ?, enabled = ?, features_json = ?, version = ?, updated_at = ? WHERE plan_key = ? AND version = ?"
+      ).bind(plan.name, plan.description, plan.intervalMonths, plan.amountMinor, Number(plan.enabled),
+        JSON.stringify(plan.features), nextVersion, now, planKey, current.version),
+      env.DB.prepare(
+        `INSERT INTO plan_price_history
+          (plan_key, version, name, description, interval_months, currency, amount_minor, features_json, enabled, created_by, created_at)
+         SELECT ?, ?, ?, ?, ?, 'ZAR', ?, ?, ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM plans WHERE plan_key = ? AND version = ?)`
+      ).bind(planKey, nextVersion, plan.name, plan.description, plan.intervalMonths, plan.amountMinor,
+        JSON.stringify(plan.features), Number(plan.enabled), user.id, now, planKey, nextVersion),
+      env.DB.prepare(
+        `INSERT INTO admin_audit_log (actor_user_id, action, subject_user_id, details_json, created_at)
+         SELECT ?, 'plan.updated', NULL, ?, ?
+         WHERE EXISTS (SELECT 1 FROM plans WHERE plan_key = ? AND version = ?)`
+      ).bind(user.id, JSON.stringify({
+        planKey,
+        version: nextVersion,
+        amountMinor: plan.amountMinor,
+        intervalMonths: plan.intervalMonths,
+        enabled: plan.enabled,
+      }), now, planKey, nextVersion),
     ]);
-    if (result[0]?.meta?.changes === 0) return error("Subscription plan was not found.", 404);
-    return json((await publicPlans(env)).find((plan) => plan.planKey === body.planKey));
+    if (result[0]?.meta?.changes === 0) return error("Subscription plan changed during this update. Refresh and try again.", 409);
+    return json((await adminPlans(env)).find((item) => item.planKey === planKey));
   }
 
   if (path === "/api/admin/site-settings" && request.method === "GET") {

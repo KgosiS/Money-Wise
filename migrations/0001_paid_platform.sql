@@ -9,41 +9,74 @@ ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'customer'
   CHECK (role IN ('admin', 'customer'));
 ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'
   CHECK (status IN ('active', 'suspended'));
+ALTER TABLE users ADD COLUMN terms_version TEXT;
+ALTER TABLE users ADD COLUMN terms_accepted_at TEXT;
+ALTER TABLE users ADD COLUMN risk_disclosure_version TEXT;
+ALTER TABLE users ADD COLUMN risk_disclosure_accepted_at TEXT;
 
 UPDATE users
 SET role = 'admin'
 WHERE username = 'kgosi_fx';
-
-CREATE UNIQUE INDEX idx_single_admin_user
-  ON users (role)
-  WHERE role = 'admin';
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique
   ON users (lower(email))
   WHERE email IS NOT NULL AND email != '';
 
 CREATE TABLE plans (
-  plan_key TEXT PRIMARY KEY CHECK (plan_key IN ('monthly', 'annual')),
+  plan_key TEXT PRIMARY KEY CHECK (length(plan_key) BETWEEN 2 AND 40),
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
-  interval_months INTEGER NOT NULL CHECK (interval_months IN (1, 12)),
+  interval_months INTEGER NOT NULL CHECK (interval_months BETWEEN 1 AND 36),
   currency TEXT NOT NULL DEFAULT 'ZAR' CHECK (currency = 'ZAR'),
   amount_minor INTEGER CHECK (amount_minor IS NULL OR amount_minor > 0),
   features_json TEXT NOT NULL DEFAULT '[]',
   enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+  created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 
-INSERT INTO plans (plan_key, name, description, interval_months, currency, amount_minor, features_json, enabled, updated_at)
+CREATE TABLE plan_price_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  plan_key TEXT NOT NULL REFERENCES plans(plan_key) ON DELETE RESTRICT,
+  version INTEGER NOT NULL CHECK (version > 0),
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  interval_months INTEGER NOT NULL CHECK (interval_months BETWEEN 1 AND 36),
+  currency TEXT NOT NULL CHECK (currency = 'ZAR'),
+  amount_minor INTEGER CHECK (amount_minor IS NULL OR amount_minor > 0),
+  features_json TEXT NOT NULL,
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  UNIQUE (plan_key, version)
+);
+
+INSERT INTO plans (plan_key, name, description, interval_months, currency, amount_minor, features_json, enabled, version, created_at, updated_at)
 VALUES
-  ('monthly', 'Monthly', 'Billed monthly; access follows each verified paid period.', 1, 'ZAR', NULL, '[]', 0, CURRENT_TIMESTAMP),
-  ('annual', 'Annual', 'Billed annually; access follows each verified paid period.', 12, 'ZAR', NULL, '[]', 0, CURRENT_TIMESTAMP);
+  ('monthly', 'Monthly', 'R149.00 per month. Checkout and recurring billing are not yet enabled.', 1, 'ZAR', 14900, '["GBP/USD research workspace","Live indicative prices and candlestick charts","Technical analysis and market sessions","Risk calculator, journal and reports"]', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+  ('annual', 'Annual', 'R1,490.00 per year. Checkout and recurring billing are not yet enabled.', 12, 'ZAR', 149000, '["GBP/USD research workspace","Live indicative prices and candlestick charts","Technical analysis and market sessions","Risk calculator, journal and reports"]', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+INSERT INTO plan_price_history
+  (plan_key, version, name, description, interval_months, currency, amount_minor, features_json, enabled, created_at)
+SELECT plan_key, version, name, description, interval_months, currency, amount_minor, features_json, enabled, CURRENT_TIMESTAMP
+FROM plans;
 
 CREATE TABLE subscriptions (
   id TEXT PRIMARY KEY,
   user_id INTEGER REFERENCES users(id),
-  plan_key TEXT NOT NULL REFERENCES plans(plan_key),
-  provider TEXT NOT NULL CHECK (provider = 'paystack'),
+  plan_key TEXT NOT NULL REFERENCES plans(plan_key) ON DELETE RESTRICT,
+  plan_version INTEGER NOT NULL CHECK (plan_version > 0),
+  accepted_plan_name TEXT NOT NULL,
+  accepted_interval_months INTEGER NOT NULL CHECK (accepted_interval_months BETWEEN 1 AND 36),
+  accepted_amount_minor INTEGER NOT NULL CHECK (accepted_amount_minor > 0),
+  accepted_currency TEXT NOT NULL CHECK (accepted_currency = 'ZAR'),
+  price_accepted_at TEXT NOT NULL,
+  terms_version TEXT NOT NULL,
+  terms_accepted_at TEXT NOT NULL,
+  risk_disclosure_version TEXT NOT NULL,
+  risk_disclosure_accepted_at TEXT NOT NULL,
+  provider TEXT,
   provider_subscription_code TEXT UNIQUE,
   status TEXT NOT NULL CHECK (
     status IN ('pending_payment', 'pending_activation', 'active', 'past_due', 'expired', 'cancelled', 'refunded', 'suspended')
@@ -64,17 +97,20 @@ CREATE INDEX idx_subscriptions_status_end
 
 CREATE TABLE payment_records (
   id TEXT PRIMARY KEY,
-  provider TEXT NOT NULL CHECK (provider = 'paystack'),
+  provider TEXT NOT NULL,
   provider_reference TEXT NOT NULL UNIQUE,
   customer_email TEXT NOT NULL,
   plan_key TEXT NOT NULL REFERENCES plans(plan_key),
   amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
   currency TEXT NOT NULL CHECK (currency = 'ZAR'),
-  status TEXT NOT NULL CHECK (status IN ('pending', 'successful', 'failed', 'refunded')),
+  status TEXT NOT NULL CHECK (status IN ('pending', 'successful', 'failed', 'refunded', 'partially_refunded', 'disputed')),
   user_id INTEGER REFERENCES users(id),
-  subscription_id TEXT REFERENCES subscriptions(id),
+  subscription_id TEXT REFERENCES subscriptions(id) ON DELETE RESTRICT,
   created_at TEXT NOT NULL,
-  verified_at TEXT
+  verified_at TEXT,
+  receipt_url TEXT,
+  refund_amount_minor INTEGER CHECK (refund_amount_minor IS NULL OR refund_amount_minor >= 0),
+  refunded_at TEXT
 );
 
 CREATE TABLE activation_invitations (
@@ -117,6 +153,21 @@ CREATE TABLE site_settings (
   setting_value TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE customer_notifications (
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  notification_type TEXT NOT NULL,
+  template_version TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'failed')),
+  provider_reference TEXT,
+  created_at TEXT NOT NULL,
+  sent_at TEXT,
+  failure_code TEXT
+);
+
+CREATE INDEX idx_customer_notifications_user_created
+  ON customer_notifications(user_id, created_at DESC);
 
 INSERT INTO site_settings (setting_key, setting_value, updated_at)
 VALUES

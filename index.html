@@ -103,10 +103,10 @@
       <div class="public-section-heading">
         <p class="eyebrow">HOW ACCESS WILL WORK</p>
         <h2>Paid access, before account activation.</h2>
-        <p>Customer enrollment stays closed until billing and account terms are configured and verified.</p>
+        <p>Plan pricing is shown for transparency. Customer enrollment stays closed until billing, legal terms and account safeguards are verified.</p>
       </div>
       <div class="public-steps">
-        <article><span>01</span><div><h3>Choose a plan</h3><p>Monthly and annual options are planned. Final ZAR prices have not been set.</p></div></article>
+        <article><span>01</span><div><h3>Choose a plan</h3><p>Monthly and annual ZAR prices are displayed. Additional plan intervals may be published as configured.</p></div></article>
         <article><span>02</span><div><h3>Pay through verified checkout</h3><p>Checkout remains disabled until South African card billing and provider requirements are confirmed.</p></div></article>
         <article><span>03</span><div><h3>Activate your account</h3><p>Planned: a verified payment will unlock a single-use account invitation. No free customer signup is offered.</p></div></article>
       </div>
@@ -116,25 +116,13 @@
       <div class="public-section-heading">
         <p class="eyebrow">SUBSCRIPTION OPTIONS</p>
         <h2>Choose your research access.</h2>
-        <p>Both plans are intended to include the standard PIPWISE research toolkit. No price is configured yet.</p>
+        <p>All prices are in South African rand (ZAR). Prices do not authorize a purchase while checkout is unavailable.</p>
       </div>
-      <div class="public-plan-grid">
-        <article class="public-plan">
-          <p class="eyebrow">MONTH TO MONTH</p><h3 id="public-monthly-name">Monthly</h3>
-          <p id="public-monthly-price" class="plan-price">Price to be configured</p>
-          <p id="public-monthly-description" class="plan-description">Monthly access to the standard research features.</p>
-          <ul id="public-monthly-features"><li>GBP/USD research workspace</li><li>Charts, risk tools and personal journal</li></ul>
-          <button class="button button-secondary" type="button" disabled>Checkout unavailable</button>
-        </article>
-        <article class="public-plan public-plan-featured">
-          <p class="eyebrow">12-MONTH ACCESS</p><h3 id="public-annual-name">Annual</h3>
-          <p id="public-annual-price" class="plan-price">Price to be configured</p>
-          <p id="public-annual-description" class="plan-description">Annual access to the standard research features.</p>
-          <ul id="public-annual-features"><li>GBP/USD research workspace</li><li>Charts, risk tools and personal journal</li></ul>
-          <button class="button button-primary" type="button" disabled>Checkout unavailable</button>
-        </article>
+      <div id="public-plan-grid" class="public-plan-grid" aria-live="polite">
+        <p class="public-plan-notice">Loading current plan information…</p>
       </div>
-      <p class="public-plan-notice">Payment methods, recurring billing and final prices are not yet enabled. No payment will be requested from this page.</p>
+      <p id="public-annual-savings" class="public-plan-savings hidden"></p>
+      <p class="public-plan-notice">Checkout, renewals, payment collection and customer activation are disabled. No payment will be requested from this page.</p>
     </section>
 
     <section class="public-section public-section-alt" id="security">
@@ -153,24 +141,45 @@
       <div class="public-section-heading"><p class="eyebrow">QUESTIONS</p><h2>Frequently asked</h2></div>
       <div class="public-faq">
         <details><summary>Can I create an account for free?</summary><p>No. There is no public customer registration or free trial. Enrollment is closed until verified paid checkout is configured.</p></details>
-        <details><summary>Which payment methods are planned?</summary><p>Card payments in ZAR are planned. South African merchant eligibility and recurring-payment support are still being verified; checkout is disabled.</p></details>
+        <details><summary>Which payment methods are available?</summary><p>None. A payment provider has not been selected because South African merchant eligibility, recurring billing and fees still require verification. Checkout is disabled.</p></details>
         <details><summary>Does PIPWISE place trades or guarantee outcomes?</summary><p>No. It is a research and journaling workspace; it does not connect to a broker for order execution and makes no profit or performance guarantees.</p></details>
         <details><summary>How do I cancel or request a refund?</summary><p>Cancellation and refund terms are pending configuration and South African legal review. Sales will not open before those terms are published.</p></details>
       </div>
     </section>
 
     <section class="public-section public-section-alt public-legal" id="legal">
-      <div class="public-section-heading"><p class="eyebrow">BEFORE ENROLLMENT</p><h2>Legal information</h2><p>These are publication placeholders, not final legal terms. Enrollment remains disabled until reviewed and completed.</p></div>
+      <div class="public-section-heading"><p class="eyebrow">IMPORTANT INFORMATION</p><h2>Terms, privacy & risk disclosure</h2><p>These preliminary disclosures explain the current product. Operator identity, final contractual terms and South African legal review are still outstanding; they are not a substitute for complete legal documents.</p></div>
       <div class="public-legal-grid">
-        <article id="legal-terms"><h3>Terms of service</h3><p>Placeholder pending operator identity, subscription cancellation and refund policy, and review by a South African legal professional. Do not rely on this placeholder as a contract.</p></article>
-        <article id="legal-privacy"><h3>Privacy policy</h3><p>Placeholder pending confirmation of the data controller, retention periods, customer rights, contact details and legal review. No payment card data is stored by PIPWISE.</p></article>
-        <article id="legal-contact"><h3>Contact</h3><p id="public-business-name">Operator identity will be published before enrollment opens.</p><p id="public-contact">Business identity and support contact will be published before enrollment opens.</p></article>
+        <article id="legal-terms">
+          <h3>Preliminary service terms</h3>
+          <p><strong>Provider:</strong> The legal name and service address of the PIPWISE operator have not yet been published. This summary is not an offer or a completed contract.</p>
+          <p><strong>Service:</strong> PIPWISE provides a private GBP/USD market-research, charting, risk-planning and journaling workspace. It does not execute trades, custody funds or connect to a broker for order placement. Features and availability may change.</p>
+          <p><strong>Pricing and renewals:</strong> Prices shown are informational only. Checkout and account activation are disabled. If subscriptions are opened later, final checkout must show the total, billing interval, any automatic renewal, cancellation method and effective terms before payment. No renewal is authorized by viewing this page.</p>
+          <p><strong>Cancellation and refunds:</strong> The final process and applicable rights must be published before sales open. No purchase can currently be made here. Contact the verified operator once those details are available.</p>
+          <p><strong>Use:</strong> Users are responsible for protecting credentials and evaluating information independently. No investment, trading or profit outcome is promised. Mandatory consumer rights are not excluded by this summary.</p>
+          <p><strong>Outstanding:</strong> Final operator identity, governing terms, complaint process, cancellation/refund policy and South African legal review are required before enrollment.</p>
+        </article>
+        <article id="legal-privacy">
+          <h3>Preliminary privacy notice</h3>
+          <p><strong>Information handled:</strong> The private application stores account identifiers and password hashes, authentication sessions, user-entered settings, reports, journal entries and manually entered research notes. Passwords are not stored in plain text. The public page does not include account data in its metadata or previews.</p>
+          <p><strong>Purpose:</strong> Account data is used to authenticate users, provide research tools, protect the service and maintain user-specific records. Operational security logs may record an operation and error details; passwords, session tokens and request bodies must not be logged.</p>
+          <p><strong>Market data:</strong> The dashboard uses third-party BiQuote indicative market data. The browser connects to BiQuote for the live read-only stream. Review the provider's own privacy and service terms before use.</p>
+          <p><strong>Payments:</strong> Payment processing and customer enrollment are disabled. This site does not request or collect payment card data.</p>
+          <p><strong>Retention, rights and contact:</strong> Specific retention periods, data-subject request handling, operator/controller details, processor list and privacy contact remain to be confirmed and published before enrollment. South African privacy requirements, including applicable POPIA obligations, require operator review.</p>
+        </article>
+        <article id="legal-risk">
+          <h3>Forex risk disclosure</h3>
+          <p>Foreign exchange trading, especially leveraged trading, involves substantial risk and may not be suitable for every person. You can lose some or all of the funds committed to trading; leverage can magnify losses.</p>
+          <p>PIPWISE is an educational research and record-keeping tool, not personalised investment, financial, tax or legal advice, and not a recommendation to buy or sell any instrument. Indicators and historical analysis can be wrong or incomplete and do not predict future results.</p>
+          <p>BiQuote values are indicative, may be delayed or incomplete, and may differ from prices available through a broker. Verify quotes, contract specifications, costs and risks independently with your regulated provider. Never trade money you cannot afford to lose.</p>
+        </article>
+        <article id="legal-contact"><h3>Operator & support contact</h3><p id="public-business-name">Verified operator identity will be published before enrollment opens.</p><p id="public-contact">Verified business and privacy support contact will be published before enrollment opens.</p></article>
       </div>
     </section>
 
     <footer class="public-footer">
       <a class="brand" href="#home"><span class="brand-mark">P</span><span>PIPWISE <small>PRIVATE MARKET RESEARCH</small></span></a>
-      <nav aria-label="Legal links"><a href="#legal-terms">Terms</a><a href="#legal-privacy">Privacy</a><a href="#legal-contact">Contact</a></nav>
+      <nav aria-label="Legal links"><a href="#legal-terms">Terms</a><a href="#legal-privacy">Privacy</a><a href="#legal-risk">Risk</a><a href="#legal-contact">Contact</a></nav>
       <span>GBP/USD research · South Africa · SAST</span>
     </footer>
   </main>
@@ -428,28 +437,31 @@
             <article class="panel admin-stat"><span>Expired</span><strong id="admin-expired-count">—</strong></article>
             <article class="panel admin-stat"><span>Cancelled</span><strong id="admin-cancelled-count">—</strong></article>
             <article class="panel admin-stat"><span>Failed webhook events</span><strong id="admin-webhook-failures">—</strong></article>
+            <article class="panel admin-stat"><span>Net verified revenue this month</span><strong id="admin-revenue-month">—</strong></article>
+            <article class="panel admin-stat"><span>Net verified revenue this year</span><strong id="admin-revenue-year">—</strong></article>
+            <article class="panel admin-stat"><span>Refunds this month</span><strong id="admin-refunds-month">—</strong></article>
+            <article class="panel admin-stat"><span>Failed payments</span><strong id="admin-failed-payments">—</strong></article>
+            <article class="panel admin-stat"><span>Renewals due in 30 days</span><strong id="admin-upcoming-renewals">—</strong></article>
           </div>
 
-          <form id="admin-plans-form" class="panel admin-panel">
-            <div class="section-heading"><div><p class="eyebrow">PRICING · ZAR</p><h2>Subscription plans</h2></div><button class="button button-primary" type="submit">Save plans</button></div>
-            <p class="admin-warning">Prices are unset. Checkout is hard-disabled and no payment or customer activation can be initiated from this dashboard.</p>
-            <div class="admin-plan-grid">
-              <fieldset class="admin-plan">
-                <legend>Monthly</legend>
-                <label>Price (ZAR)<input name="monthlyPrice" type="number" min="0.01" step="0.01" placeholder="Not configured"></label>
-                <label>Plan description<input name="monthlyDescription" maxlength="240" required></label>
-                <label class="admin-checkbox"><input name="monthlyEnabled" type="checkbox">Plan configured</label>
-                <label>Included features<textarea name="monthlyFeatures" rows="4" maxlength="2400" placeholder="One feature per line"></textarea></label>
-              </fieldset>
-              <fieldset class="admin-plan">
-                <legend>Annual</legend>
-                <label>Price (ZAR)<input name="annualPrice" type="number" min="0.01" step="0.01" placeholder="Not configured"></label>
-                <label>Plan description<input name="annualDescription" maxlength="240" required></label>
-                <label class="admin-checkbox"><input name="annualEnabled" type="checkbox">Plan configured</label>
-                <label>Included features<textarea name="annualFeatures" rows="4" maxlength="2400" placeholder="One feature per line"></textarea></label>
-              </fieldset>
-            </div>
-          </form>
+          <section class="panel admin-panel" id="admin-plans-panel">
+            <div class="section-heading"><div><p class="eyebrow">PRICING · ZAR</p><h2>Subscription plans</h2></div></div>
+            <p class="admin-warning">Plan edits are versioned and affect future purchases only. Existing subscriptions retain their recorded accepted price. Checkout, renewals and customer activation remain disabled.</p>
+            <div id="admin-plan-list" class="admin-plan-grid"></div>
+            <form id="admin-new-plan-form" class="admin-plan admin-new-plan">
+              <h3>Add a plan</h3>
+              <div class="admin-new-plan-fields">
+                <label>Plan key<input name="planKey" pattern="[a-z0-9][a-z0-9_-]{1,39}" maxlength="40" required></label>
+                <label>Display name<input name="name" maxlength="80" required></label>
+                <label>Billing interval (months)<input name="intervalMonths" type="number" min="1" max="36" step="1" value="1" required></label>
+                <label>Price (ZAR)<input name="price" type="number" min="0.01" step="0.01" required></label>
+              </div>
+              <label>Description<input name="description" maxlength="240" required></label>
+              <label>Included features<textarea name="features" rows="3" maxlength="2400" placeholder="One feature per line"></textarea></label>
+              <label class="admin-checkbox"><input name="enabled" type="checkbox" checked>Show this plan publicly</label>
+              <button class="button button-secondary" type="submit">Add plan</button>
+            </form>
+          </section>
 
           <form id="admin-site-form" class="panel admin-panel">
             <div class="section-heading"><div><p class="eyebrow">PUBLIC DETAILS</p><h2>Business and support contact</h2></div><button class="button button-secondary" type="submit">Save details</button></div>
@@ -473,7 +485,7 @@
           <section class="panel admin-panel">
             <div class="section-heading"><div><p class="eyebrow">BILLING HISTORY</p><h2>Subscriptions and payments</h2></div></div>
             <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Customer</th><th>Plan</th><th>Status</th><th>Period ends</th><th>Created</th></tr></thead><tbody id="admin-subscriptions-body"><tr><td colspan="5">No subscription records loaded.</td></tr></tbody></table></div>
-            <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Customer</th><th>Reference</th><th>Plan</th><th>Amount</th><th>Status</th><th>Created</th></tr></thead><tbody id="admin-payments-body"><tr><td colspan="6">No payment records loaded.</td></tr></tbody></table></div>
+            <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Customer</th><th>Reference</th><th>Plan</th><th>Amount</th><th>Status</th><th>Refund</th><th>Receipt</th><th>Created</th></tr></thead><tbody id="admin-payments-body"><tr><td colspan="8">No payment records loaded.</td></tr></tbody></table></div>
           </section>
 
           <section class="panel admin-panel">

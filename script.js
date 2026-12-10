@@ -1259,30 +1259,75 @@ async function removeNews(id) {
   }
 }
 
-function setPublicPlan(plan) {
-  if (!plan) return;
-  const prefix = plan.planKey === "annual" ? "annual" : "monthly";
-  $(`#public-${prefix}-name`).textContent = plan.name;
-  $(`#public-${prefix}-description`).textContent = plan.description;
-  $(`#public-${prefix}-price`).textContent = Number.isSafeInteger(plan.amountMinor) && plan.amountMinor > 0
-    ? `${new Intl.NumberFormat("en-ZA", { style: "currency", currency: "ZAR" }).format(plan.amountMinor / 100)} / ${prefix === "annual" ? "year" : "month"}`
-    : "Price to be configured";
-  const list = $(`#public-${prefix}-features`);
-  list.replaceChildren();
-  const features = Array.isArray(plan.features) && plan.features.length
-    ? plan.features
-    : ["GBP/USD research workspace", "Charts, risk tools and personal journal"];
-  for (const feature of features) {
-    const item = document.createElement("li");
-    item.textContent = feature;
-    list.append(item);
+function formatZarMinor(amountMinor) {
+  return new Intl.NumberFormat("en-ZA", { style: "currency", currency: "ZAR" })
+    .format(amountMinor / 100);
+}
+
+function renderPublicPlans(plans) {
+  const target = $("#public-plan-grid");
+  target.replaceChildren();
+  for (const plan of plans) {
+    const article = document.createElement("article");
+    article.className = "public-plan";
+    if (plan.planKey === "annual") article.classList.add("public-plan-featured");
+
+    const eyebrow = document.createElement("p");
+    eyebrow.className = "eyebrow";
+    eyebrow.textContent = plan.intervalMonths === 1
+      ? "MONTH TO MONTH"
+      : `${plan.intervalMonths}-MONTH ACCESS`;
+    const heading = document.createElement("h3");
+    heading.textContent = plan.name;
+    const price = document.createElement("p");
+    price.className = "plan-price";
+    const interval = plan.intervalMonths === 12 ? "year" : plan.intervalMonths === 1 ? "month" : `${plan.intervalMonths} months`;
+    price.textContent = Number.isSafeInteger(plan.amountMinor) && plan.amountMinor > 0
+      ? `${formatZarMinor(plan.amountMinor)} / ${interval}`
+      : "Price to be configured";
+    const description = document.createElement("p");
+    description.className = "plan-description";
+    description.textContent = plan.description;
+    const features = document.createElement("ul");
+    for (const feature of plan.features) {
+      const item = document.createElement("li");
+      item.textContent = feature;
+      features.append(item);
+    }
+    const checkout = document.createElement("button");
+    checkout.className = `button ${plan.planKey === "annual" ? "button-primary" : "button-secondary"}`;
+    checkout.type = "button";
+    checkout.disabled = true;
+    checkout.textContent = "Checkout unavailable";
+    article.append(eyebrow, heading, price, description, features, checkout);
+    target.append(article);
   }
+  if (!plans.length) {
+    const message = document.createElement("p");
+    message.className = "public-plan-notice";
+    message.textContent = "There are no plans currently available.";
+    target.append(message);
+  }
+
+  const monthly = plans.find((plan) => plan.planKey === "monthly");
+  const annual = plans.find((plan) => plan.planKey === "annual");
+  const savings = $("#public-annual-savings");
+  if (monthly?.amountMinor > 0 && annual?.amountMinor > 0 && monthly.intervalMonths === 1 && annual.intervalMonths === 12) {
+    const annualEquivalent = monthly.amountMinor * 12;
+    const difference = annualEquivalent - annual.amountMinor;
+    if (difference > 0) {
+      savings.textContent = `The annual plan costs ${formatZarMinor(difference)} less than twelve monthly payments at the current listed prices.`;
+      savings.classList.remove("hidden");
+      return;
+    }
+  }
+  savings.classList.add("hidden");
 }
 
 async function loadPublicDetails() {
   try {
     const [plans, settings] = await Promise.all([api("/plans"), api("/site-config")]);
-    plans.forEach(setPublicPlan);
+    renderPublicPlans(plans);
     $("#public-business-name").textContent = settings.business_name || "Operator identity will be published before enrollment opens.";
     const contact = settings.support_contact ?? "";
     const target = $("#public-contact");
@@ -1336,13 +1381,69 @@ function adminEmptyRow(target, message, columns) {
 }
 
 function renderAdminPlans(plans) {
-  const form = $("#admin-plans-form");
+  const target = $("#admin-plan-list");
+  target.replaceChildren();
   for (const plan of plans) {
-    const prefix = plan.planKey;
-    form.elements[`${prefix}Price`].value = plan.amountMinor == null ? "" : (plan.amountMinor / 100).toFixed(2);
-    form.elements[`${prefix}Description`].value = plan.description;
-    form.elements[`${prefix}Enabled`].checked = plan.enabled;
-    form.elements[`${prefix}Features`].value = plan.features.join("\n");
+    const form = document.createElement("form");
+    form.className = "admin-plan";
+    form.dataset.planKey = plan.planKey;
+    const heading = document.createElement("h3");
+    heading.textContent = `${plan.name} · ${plan.planKey} · v${plan.version}`;
+    form.append(heading);
+
+    const fields = document.createElement("div");
+    fields.className = "admin-new-plan-fields";
+    const addField = (title, name, value, type = "text", attributes = {}) => {
+      const label = document.createElement("label");
+      label.textContent = title;
+      const input = document.createElement("input");
+      input.name = name;
+      input.type = type;
+      input.value = value;
+      for (const [key, attributeValue] of Object.entries(attributes)) input.setAttribute(key, attributeValue);
+      label.append(input);
+      fields.append(label);
+    };
+    addField("Display name", "name", plan.name, "text", { maxlength: "80", required: "" });
+    addField("Billing interval (months)", "intervalMonths", String(plan.intervalMonths), "number", { min: "1", max: "36", step: "1", required: "" });
+    addField("Price (ZAR)", "price", plan.amountMinor == null ? "" : (plan.amountMinor / 100).toFixed(2), "number", { min: "0.01", step: "0.01" });
+    form.append(fields);
+
+    const descriptionLabel = document.createElement("label");
+    descriptionLabel.textContent = "Description";
+    const description = document.createElement("input");
+    description.name = "description";
+    description.maxLength = 240;
+    description.required = true;
+    description.value = plan.description;
+    descriptionLabel.append(description);
+    form.append(descriptionLabel);
+
+    const featureLabel = document.createElement("label");
+    featureLabel.textContent = "Included features";
+    const features = document.createElement("textarea");
+    features.name = "features";
+    features.rows = 4;
+    features.maxLength = 2400;
+    features.value = plan.features.join("\n");
+    featureLabel.append(features);
+    form.append(featureLabel);
+
+    const enabledLabel = document.createElement("label");
+    enabledLabel.className = "admin-checkbox";
+    const enabled = document.createElement("input");
+    enabled.name = "enabled";
+    enabled.type = "checkbox";
+    enabled.checked = plan.enabled;
+    enabledLabel.append(enabled, document.createTextNode("Show this plan publicly"));
+    form.append(enabledLabel);
+
+    const save = document.createElement("button");
+    save.className = "button button-secondary";
+    save.type = "submit";
+    save.textContent = "Save plan";
+    form.append(save);
+    target.append(form);
   }
 }
 
@@ -1389,15 +1490,33 @@ function renderAdminSubscriptions(subscriptions) {
 function renderAdminPayments(payments) {
   const target = $("#admin-payments-body");
   target.replaceChildren();
-  if (!payments.length) return adminEmptyRow(target, "No payment records.", 6);
+  if (!payments.length) return adminEmptyRow(target, "No payment records.", 8);
   for (const payment of payments) {
     const row = document.createElement("tr");
     adminCell(row, payment.email);
     adminCell(row, payment.reference);
     adminCell(row, payment.planKey);
-    adminCell(row, new Intl.NumberFormat("en-ZA", { style: "currency", currency: payment.currency })
-      .format(payment.amountMinor / 100));
+    adminCell(row, formatZarMinor(payment.amountMinor));
     adminCell(row, payment.status);
+    adminCell(row, Number.isSafeInteger(payment.refundAmountMinor) && payment.refundAmountMinor > 0
+      ? formatZarMinor(payment.refundAmountMinor)
+      : "—");
+    const receiptCell = adminCell(row, "");
+    if (typeof payment.receiptUrl === "string") {
+      try {
+        const receiptUrl = new URL(payment.receiptUrl);
+        if (receiptUrl.protocol === "https:") {
+          const link = document.createElement("a");
+          link.href = receiptUrl.href;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = "View receipt";
+          receiptCell.append(link);
+        }
+      } catch {
+        receiptCell.textContent = "—";
+      }
+    }
     adminCell(row, adminDate(payment.createdAt));
     target.append(row);
   }
@@ -1461,6 +1580,11 @@ async function loadAdminData() {
     $("#admin-expired-count").textContent = summary.expired_subscriptions;
     $("#admin-cancelled-count").textContent = summary.cancelled_subscriptions;
     $("#admin-webhook-failures").textContent = summary.failed_webhooks;
+    $("#admin-revenue-month").textContent = formatZarMinor(summary.revenue_month_minor);
+    $("#admin-revenue-year").textContent = formatZarMinor(summary.revenue_year_minor);
+    $("#admin-refunds-month").textContent = formatZarMinor(summary.refunds_month_minor);
+    $("#admin-failed-payments").textContent = summary.failed_payments;
+    $("#admin-upcoming-renewals").textContent = summary.upcoming_renewals;
     renderAdminPlans(plans);
     $("#admin-site-form").elements.businessName.value = settings.business_name ?? "";
     $("#admin-site-form").elements.supportContact.value = settings.support_contact ?? "";
@@ -1480,24 +1604,54 @@ async function loadAdminData() {
 async function saveAdminPlans(event) {
   event.preventDefault();
   const form = event.currentTarget;
-  for (const planKey of ["monthly", "annual"]) {
-    const price = form.elements[`${planKey}Price`].value.trim();
-    const amountMinor = price ? Math.round(Number(price) * 100) : null;
-    const description = form.elements[`${planKey}Description`].value;
-    const enabled = form.elements[`${planKey}Enabled`].checked;
-    const features = form.elements[`${planKey}Features`].value.split("\n").map((item) => item.trim()).filter(Boolean);
-    try {
-      await api("/admin/plans", {
-        method: "PUT",
-        body: JSON.stringify({ planKey, amountMinor, description, enabled, features }),
-      });
-    } catch (cause) {
-      showAdminMessage(`Could not save the ${planKey} plan: ${cause.message}`, "error");
-      return;
-    }
+  const price = form.elements.price.value.trim();
+  const amountMinor = price ? Math.round(Number(price) * 100) : null;
+  const planKey = form.dataset.planKey;
+  const body = {
+    name: form.elements.name.value,
+    description: form.elements.description.value,
+    intervalMonths: Number(form.elements.intervalMonths.value),
+    amountMinor,
+    enabled: form.elements.enabled.checked,
+    features: form.elements.features.value.split("\n").map((item) => item.trim()).filter(Boolean),
+  };
+  try {
+    await api(`/admin/plans/${encodeURIComponent(planKey)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    });
+  } catch (cause) {
+    showAdminMessage(`Could not save the ${planKey} plan: ${cause.message}`, "error");
+    return;
   }
   if (!await loadAdminData()) return;
-  showAdminMessage("Plan details saved. Checkout remains disabled.");
+  showAdminMessage("Plan saved as a new version. Existing accepted subscription prices are unchanged; checkout remains disabled.");
+}
+
+async function saveNewAdminPlan(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const price = form.elements.price.value.trim();
+  const amountMinor = price ? Math.round(Number(price) * 100) : null;
+  const body = {
+    planKey: form.elements.planKey.value.trim(),
+    name: form.elements.name.value,
+    intervalMonths: Number(form.elements.intervalMonths.value),
+    amountMinor,
+    description: form.elements.description.value,
+    enabled: form.elements.enabled.checked,
+    features: form.elements.features.value.split("\n").map((item) => item.trim()).filter(Boolean),
+  };
+  try {
+    await api("/admin/plans", { method: "POST", body: JSON.stringify(body) });
+    form.reset();
+    form.elements.intervalMonths.value = "1";
+    form.elements.enabled.checked = true;
+    if (!await loadAdminData()) return;
+    showAdminMessage("Plan added and versioned. Checkout remains disabled.");
+  } catch (cause) {
+    showAdminMessage(`Could not add plan: ${cause.message}`, "error");
+  }
 }
 
 async function saveAdminSiteSettings(event) {
@@ -1578,7 +1732,8 @@ async function initialize() {
   $("#back-to-public-site").addEventListener("click", showLanding);
   $("#login-form").addEventListener("submit", submitLogin);
   $("#initial-admin-form").addEventListener("submit", submitInitialAdmin);
-  $("#admin-plans-form").addEventListener("submit", saveAdminPlans);
+  $("#admin-plan-list").addEventListener("submit", saveAdminPlans);
+  $("#admin-new-plan-form").addEventListener("submit", saveNewAdminPlan);
   $("#admin-site-form").addEventListener("submit", saveAdminSiteSettings);
   $("#admin-customer-search-form").addEventListener("submit", (event) => {
     event.preventDefault();
