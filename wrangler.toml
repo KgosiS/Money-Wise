@@ -12,6 +12,7 @@ run_worker_first = ["/api/*"]
 binding = "DB"
 database_name = "pipwise"
 database_id = "2d0a4051-1aa5-4025-b0b7-aff55dbd443c"
+migrations_dir = "migrations"
 
 # ...
 [observability]

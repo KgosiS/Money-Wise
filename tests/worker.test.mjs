@@ -129,6 +129,12 @@ test("market endpoint persists provider closed bars and excludes forming bars fr
     prepare(sql) {
       let params = [];
       return {
+        async all() {
+          if (sql.includes("pragma_table_info('users')")) {
+            return { results: ["id", "username", "email", "role", "status"].map((name) => ({ name })) };
+          }
+          return { results: [] };
+        },
         bind(...values) {
           params = values;
           return {
@@ -136,10 +142,16 @@ test("market endpoint persists provider closed bars and excludes forming bars fr
               if (sql.includes("FROM sessions") && sql.includes("JOIN users")) {
                 return { id: 1, username: "private", role: "admin", status: "active" };
               }
+              if (sql.includes("SELECT role, status")) {
+                return { role: "admin", status: "active", email: null };
+              }
               if (sql.startsWith("SELECT payload_json")) return cache.get(params[0]) ?? null;
               return null;
             },
             async all() {
+              if (sql.includes("pragma_table_info('users')")) {
+                return { results: ["id", "username", "email", "role", "status"].map((name) => ({ name })) };
+              }
               if (sql.startsWith("SELECT candle_timestamp")) {
                 return {
                   results: (candles.get(params[0]) ?? [])

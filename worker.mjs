@@ -3,6 +3,7 @@ import { analyzeMarket, normalizeCandles, southAfricaDate } from "./analysis.mjs
 const SESSION_DAYS = 7;
 const MARKET_CACHE_MS = 60_000;
 const SESSION_COOKIE = "pipwise_session";
+const LEGACY_ADMIN_USERNAME = "kgosi_fx";
 const QUOTE_CACHE_MS = 20_000;
 const DEFAULT_SETTINGS = {
   balanceZar: 450,
@@ -138,25 +139,53 @@ async function verifySecret(candidate, expected) {
   return equalBytes(await digest(candidate), await digest(expected));
 }
 
+async function resolveUserAccess(env, user) {
+  const columnRows = await env.DB.prepare("SELECT name FROM pragma_table_info('users')").all();
+  const columns = new Set(columnRows.results.map((column) => column.name));
+  if (!columns.has("role") || !columns.has("status")) {
+    const userCount = await env.DB.prepare("SELECT COUNT(*) AS count FROM users").first();
+    if (user.username !== LEGACY_ADMIN_USERNAME || Number(userCount?.count) !== 1) return null;
+    return { ...user, email: null, role: "admin", status: "active", entitled: true };
+  }
+
+  const emailColumn = columns.has("email") ? "email" : "NULL AS email";
+  const account = await env.DB.prepare(
+    `SELECT role, status, ${emailColumn} FROM users WHERE id = ?`
+  ).bind(user.id).first();
+  if (!account) return null;
+  const resolved = { ...user, ...account, entitled: false };
+  if (account.status !== "active") return resolved;
+  if (account.role === "admin") return { ...resolved, entitled: true };
+  if (account.role !== "customer") return resolved;
+
+  const subscriptionsTable = await env.DB.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subscriptions'"
+  ).first();
+  if (!subscriptionsTable) {
+    logServerError("customer entitlement lookup", new Error("Required D1 table is missing: subscriptions."));
+    return { ...resolved, entitlementUnavailable: true };
+  }
+  const activeSubscription = await env.DB.prepare(
+    "SELECT 1 FROM subscriptions WHERE user_id = ? AND status = 'active' AND current_period_end > ? LIMIT 1"
+  ).bind(user.id, new Date().toISOString()).first();
+  return { ...resolved, entitled: Boolean(activeSubscription) };
+}
+
 async function requestUser(request, env) {
   const cookies = request.headers.get("cookie") ?? "";
   const token = cookies.split(";").map((part) => part.trim())
     .find((part) => part.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1);
   if (!token) return null;
   const tokenHash = toBase64(await digest(token));
-  const now = new Date().toISOString();
-  const row = await env.DB.prepare(
-    `SELECT users.id, users.username, users.email, users.role, users.status
+  const user = await env.DB.prepare(
+    `SELECT users.id, users.username
      FROM sessions
      JOIN users ON users.id = sessions.user_id
-     WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND users.status = 'active'
-       AND (users.role = 'admin' OR EXISTS (
-         SELECT 1 FROM subscriptions
-         WHERE subscriptions.user_id = users.id AND subscriptions.status = 'active'
-           AND subscriptions.current_period_end > ?
-       ))`
-  ).bind(tokenHash, Date.now(), now).first();
-  return row ?? null;
+     WHERE sessions.token_hash = ? AND sessions.expires_at > ?`
+  ).bind(tokenHash, Date.now()).first();
+  if (!user) return null;
+  const access = await resolveUserAccess(env, user);
+  return access?.status === "active" && access.entitled ? access : null;
 }
 
 async function requireUser(request, env) {
@@ -206,8 +235,8 @@ async function setupAdmin(request, env) {
     existingLimit = await env.DB.prepare("SELECT window_started, attempts FROM auth_limits WHERE bucket = ?")
       .bind(bucket).first();
   } catch (cause) {
-    logServerError("POST /api/auth/login auth_limits lookup", cause);
-    return error("Sign-in is temporarily unavailable. Please try again later.", 503);
+    logServerError("POST /api/auth/setup auth_limits lookup", cause);
+    return error("Administrator setup is temporarily unavailable. Please try again later.", 503);
   }
   if (existingLimit && now - existingLimit.window_started < 15 * 60_000 && existingLimit.attempts >= 6) {
     return error("Too many setup attempts. Try again in 15 minutes.", 429);
@@ -253,8 +282,14 @@ async function login(request, env) {
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
   const bucket = toBase64(await digest(`${ip}:${body.username.toLowerCase()}`));
   const now = Date.now();
-  const existingLimit = await env.DB.prepare("SELECT window_started, attempts FROM auth_limits WHERE bucket = ?")
-    .bind(bucket).first();
+  let existingLimit;
+  try {
+    existingLimit = await env.DB.prepare("SELECT window_started, attempts FROM auth_limits WHERE bucket = ?")
+      .bind(bucket).first();
+  } catch (cause) {
+    logServerError("POST /api/auth/login auth_limits lookup", cause);
+    return error("Sign-in is temporarily unavailable. Please try again later.", 503);
+  }
   if (existingLimit && now - existingLimit.window_started < 15 * 60_000 && existingLimit.attempts >= 6) {
     return error("Too many sign-in attempts. Try again in 15 minutes.", 429);
   }
@@ -262,17 +297,10 @@ async function login(request, env) {
   let user;
   try {
     user = await env.DB.prepare(
-      `SELECT id, username, email, password_hash, password_salt, role, status,
-         CASE WHEN role = 'admin' THEN 1 ELSE EXISTS (
-           SELECT 1 FROM subscriptions
-           WHERE subscriptions.user_id = users.id AND subscriptions.status = 'active'
-             AND subscriptions.current_period_end > ?
-         ) END AS entitled
-       FROM users WHERE username = ?`
-    )
-      .bind(new Date().toISOString(), body.username.toLowerCase()).first();
+      "SELECT id, username, password_hash, password_salt FROM users WHERE username = ?"
+    ).bind(body.username.toLowerCase()).first();
   } catch (cause) {
-    logServerError("POST /api/auth/login user lookup", cause);
+    logServerError("POST /api/auth/login credential lookup", cause);
     return error("Sign-in is temporarily unavailable. Please try again later.", 503);
   }
   const salt = user ? fromBase64(user.password_salt) : new Uint8Array(16);
@@ -287,11 +315,20 @@ async function login(request, env) {
     ).bind(bucket, windowStarted, attempts).run();
     return error("Username or password is incorrect.", 401);
   }
-  if (user.status !== "active") return error("This account is suspended.", 403);
-  if (!user.entitled) return error("An active, verified subscription is required.", 402);
+  let access;
+  try {
+    access = await resolveUserAccess(env, user);
+  } catch (cause) {
+    logServerError("POST /api/auth/login access resolution", cause);
+    return error("Sign-in is temporarily unavailable. Please try again later.", 503);
+  }
+  if (!access) return error("Username or password is incorrect.", 401);
+  if (access.status !== "active") return error("This account is suspended.", 403);
+  if (access.entitlementUnavailable) return error("Subscription status is temporarily unavailable.", 503);
+  if (!access.entitled) return error("An active, verified subscription is required.", 402);
   await env.DB.prepare("DELETE FROM auth_limits WHERE bucket = ?").bind(bucket).run();
   const session = await createSession(user.id, env);
-  return json({ user: publicUser(user) }, 200, {
+  return json({ user: publicUser(access) }, 200, {
     "set-cookie": sessionCookie(session.token, session.maxAge),
   });
 }

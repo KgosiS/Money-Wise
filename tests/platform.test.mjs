@@ -56,7 +56,7 @@ test("platform authorization enforces subscriptions, roles and per-user settings
     const adminPassword = "Local-Test-Admin-Password-123";
     const adminSalt = webcrypto.getRandomValues(new Uint8Array(16));
     db.prepare(
-      "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES ('operator', ?, ?, ?)"
+      "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES ('kgosi_fx', ?, ?, ?)"
     ).run(await passwordHash(adminPassword, adminSalt), Buffer.from(adminSalt).toString("base64"), new Date().toISOString());
     db.exec(await readFile(new URL("../migrations/0001_paid_platform.sql", import.meta.url), "utf8"));
 
@@ -102,7 +102,7 @@ test("platform authorization enforces subscriptions, roles and per-user settings
         origin: "https://pipwise.example",
         "content-type": "application/json",
       },
-      body: JSON.stringify({ username: "operator", password: adminPassword }),
+      body: JSON.stringify({ username: "kgosi_fx", password: adminPassword }),
     }), env);
     assert.equal(loginResponse.status, 200);
     assert.equal((await loginResponse.json()).user.role, "admin");
@@ -129,14 +129,24 @@ test("platform authorization enforces subscriptions, roles and per-user settings
   }
 });
 
-test("legacy schema login logs the missing migration column without credentials", async () => {
+test("legacy sole-operator login works without SaaS tables and preserves sessions", async () => {
   const db = new DatabaseSync(":memory:");
-  const originalError = console.error;
-  const logs = [];
   try {
     db.exec(await readFile(new URL("../schema.sql", import.meta.url), "utf8"));
-    console.error = (...args) => logs.push(args);
-    const password = "Never-Log-This-Password-123";
+    const password = "Legacy-Test-Admin-Password-123";
+    const salt = webcrypto.getRandomValues(new Uint8Array(16));
+    db.prepare(
+      "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?)"
+    ).run("kgosi_fx", await passwordHash(password, salt), Buffer.from(salt).toString("base64"), new Date().toISOString());
+    assert.throws(() => db.prepare(
+      `SELECT id, username, email, password_hash, password_salt, role, status,
+         CASE WHEN role = 'admin' THEN 1 ELSE EXISTS (
+           SELECT 1 FROM subscriptions
+           WHERE subscriptions.user_id = users.id AND subscriptions.status = 'active'
+             AND subscriptions.current_period_end > ?
+         ) END AS entitled
+       FROM users WHERE username = ?`
+    ).get(new Date().toISOString(), "kgosi_fx"), /no such table: subscriptions/);
     const response = await worker.fetch(new Request("https://pipwise.example/api/auth/login", {
       method: "POST",
       headers: {
@@ -146,15 +156,58 @@ test("legacy schema login logs the missing migration column without credentials"
       body: JSON.stringify({ username: "kgosi_fx", password }),
     }), { DB: createD1(db) });
 
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).user, {
+      id: 1,
+      username: "kgosi_fx",
+      email: null,
+      role: "admin",
+    });
+    const cookie = response.headers.get("set-cookie").split(";", 1)[0];
+    const sessionResponse = await worker.fetch(new Request("https://pipwise.example/api/auth/me", {
+      headers: { cookie },
+    }), { DB: createD1(db) });
+    assert.equal(sessionResponse.status, 200);
+    assert.equal((await sessionResponse.json()).user.role, "admin");
+  } finally {
+    db.close();
+  }
+});
+
+test("login D1 errors are logged without request credentials", async () => {
+  const originalError = console.error;
+  const logs = [];
+  try {
+    console.error = (...args) => logs.push(args);
+    const password = "Never-Log-This-Password-123";
+    const token = "Never-Log-This-Session-Token";
+    const response = await worker.fetch(new Request("https://pipwise.example/api/auth/login", {
+      method: "POST",
+      headers: {
+        origin: "https://pipwise.example",
+        "content-type": "application/json",
+        cookie: `pipwise_session=${token}`,
+      },
+      body: JSON.stringify({ username: "kgosi_fx", password }),
+    }), {
+      DB: {
+        prepare: () => ({
+          bind() {
+            return this;
+          },
+          async first() {
+            throw new Error("D1_ERROR: no such table: auth_limits");
+          },
+        }),
+      },
+    });
+
     assert.equal(response.status, 503);
-    assert.match((await response.json()).error, /temporarily unavailable/);
     assert.equal(logs.length, 1);
-    assert.equal(logs[0][0], "PIPWISE request failed");
-    assert.equal(logs[0][1].operation, "POST /api/auth/login user lookup");
-    assert.match(logs[0][1].message, /no such column: email/);
-    assert.doesNotMatch(JSON.stringify(logs), /kgosi_fx|Never-Log-This-Password-123/);
+    assert.equal(logs[0][1].operation, "POST /api/auth/login auth_limits lookup");
+    assert.match(logs[0][1].message, /no such table: auth_limits/);
+    assert.doesNotMatch(JSON.stringify(logs), /kgosi_fx|Never-Log-This-Password-123|Never-Log-This-Session-Token/);
   } finally {
     console.error = originalError;
-    db.close();
   }
 });

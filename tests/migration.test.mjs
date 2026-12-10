@@ -9,7 +9,7 @@ test("paid-platform migration preserves existing account data and bootstraps the
     db.exec(await readFile(new URL("../schema.sql", import.meta.url), "utf8"));
     db.prepare(
       "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?)"
-    ).run("owner", "existing-hash", "existing-salt", "2026-01-01T00:00:00.000Z");
+    ).run("kgosi_fx", "existing-hash", "existing-salt", "2026-01-01T00:00:00.000Z");
     db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, 1, ?)")
       .run("existing-session-hash", Date.now() + 60_000);
     db.prepare(
@@ -28,7 +28,7 @@ test("paid-platform migration preserves existing account data and bootstraps the
     db.exec(await readFile(new URL("../migrations/0001_paid_platform.sql", import.meta.url), "utf8"));
 
     assert.deepEqual({ ...db.prepare("SELECT username, password_hash, password_salt, role, status FROM users WHERE id = 1").get() }, {
-      username: "owner",
+      username: "kgosi_fx",
       password_hash: "existing-hash",
       password_salt: "existing-salt",
       role: "admin",
@@ -50,6 +50,16 @@ test("paid-platform migration preserves existing account data and bootstraps the
         { plan_key: "annual", amount_minor: null, enabled: 0, currency: "ZAR" },
       ]
     );
+    assert.ok(db.prepare("PRAGMA foreign_key_list(payment_records)").all()
+      .some((key) => key.table === "subscriptions" && key.from === "subscription_id" && key.to === "id"));
+    assert.equal(
+      db.prepare("SELECT setting_value FROM site_settings WHERE setting_key = 'checkout_enabled'").get().setting_value,
+      "false",
+    );
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+    assert.throws(() => db.prepare(
+      "INSERT INTO subscriptions (id, user_id, plan_key, provider, status, created_at, updated_at) VALUES ('orphan-active', NULL, 'monthly', 'paystack', 'active', '2026-01-03', '2026-01-03')"
+    ).run(), /CHECK constraint failed/);
     db.prepare(
       "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES ('customer', 'hash', 'salt', '2026-01-02')"
     ).run();

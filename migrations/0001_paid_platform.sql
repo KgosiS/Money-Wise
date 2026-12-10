@@ -12,7 +12,7 @@ ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'
 
 UPDATE users
 SET role = 'admin'
-WHERE id = (SELECT id FROM users ORDER BY id LIMIT 1);
+WHERE username = 'kgosi_fx';
 
 CREATE UNIQUE INDEX idx_single_admin_user
   ON users (role)
@@ -39,21 +39,6 @@ VALUES
   ('monthly', 'Monthly', 'Billed monthly; access follows each verified paid period.', 1, 'ZAR', NULL, '[]', 0, CURRENT_TIMESTAMP),
   ('annual', 'Annual', 'Billed annually; access follows each verified paid period.', 12, 'ZAR', NULL, '[]', 0, CURRENT_TIMESTAMP);
 
-CREATE TABLE payment_records (
-  id TEXT PRIMARY KEY,
-  provider TEXT NOT NULL CHECK (provider = 'paystack'),
-  provider_reference TEXT NOT NULL UNIQUE,
-  customer_email TEXT NOT NULL,
-  plan_key TEXT NOT NULL REFERENCES plans(plan_key),
-  amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
-  currency TEXT NOT NULL CHECK (currency = 'ZAR'),
-  status TEXT NOT NULL CHECK (status IN ('pending', 'successful', 'failed', 'refunded')),
-  user_id INTEGER REFERENCES users(id),
-  subscription_id TEXT,
-  created_at TEXT NOT NULL,
-  verified_at TEXT
-);
-
 CREATE TABLE subscriptions (
   id TEXT PRIMARY KEY,
   user_id INTEGER REFERENCES users(id),
@@ -68,13 +53,29 @@ CREATE TABLE subscriptions (
   cancel_at_period_end INTEGER NOT NULL DEFAULT 0 CHECK (cancel_at_period_end IN (0, 1)),
   cancelled_at TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  CHECK (status != 'active' OR user_id IS NOT NULL)
 );
 
 CREATE INDEX idx_subscriptions_user_status
   ON subscriptions(user_id, status, current_period_end);
 CREATE INDEX idx_subscriptions_status_end
   ON subscriptions(status, current_period_end);
+
+CREATE TABLE payment_records (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL CHECK (provider = 'paystack'),
+  provider_reference TEXT NOT NULL UNIQUE,
+  customer_email TEXT NOT NULL,
+  plan_key TEXT NOT NULL REFERENCES plans(plan_key),
+  amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+  currency TEXT NOT NULL CHECK (currency = 'ZAR'),
+  status TEXT NOT NULL CHECK (status IN ('pending', 'successful', 'failed', 'refunded')),
+  user_id INTEGER REFERENCES users(id),
+  subscription_id TEXT REFERENCES subscriptions(id),
+  created_at TEXT NOT NULL,
+  verified_at TEXT
+);
 
 CREATE TABLE activation_invitations (
   id TEXT PRIMARY KEY,
