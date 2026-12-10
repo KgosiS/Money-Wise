@@ -161,12 +161,29 @@ async function resolveUserAccess(env, user) {
   const subscriptionsTable = await env.DB.prepare(
     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subscriptions'"
   ).first();
-  if (!subscriptionsTable) {
-    logServerError("customer entitlement lookup", new Error("Required D1 table is missing: subscriptions."));
+  const paymentRecordsTable = await env.DB.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'payment_records'"
+  ).first();
+  if (!subscriptionsTable || !paymentRecordsTable) {
+    const missingTable = !subscriptionsTable ? "subscriptions" : "payment_records";
+    logServerError("customer entitlement lookup", new Error(`Required D1 table is missing: ${missingTable}.`));
     return { ...resolved, entitlementUnavailable: true };
   }
   const activeSubscription = await env.DB.prepare(
-    "SELECT 1 FROM subscriptions WHERE user_id = ? AND status = 'active' AND current_period_end > ? LIMIT 1"
+    `SELECT 1 FROM subscriptions s
+     WHERE s.user_id = ? AND s.status = 'active' AND s.current_period_end > ?
+       AND EXISTS (
+         SELECT 1 FROM payment_records p
+         WHERE p.subscription_id = s.id
+           AND p.plan_key = s.plan_key
+           AND p.amount_minor = s.accepted_amount_minor
+           AND p.currency = s.accepted_currency
+           AND p.period_start = s.current_period_start
+           AND p.period_end = s.current_period_end
+           AND p.status IN ('successful', 'partially_refunded')
+           AND p.verified_at IS NOT NULL
+       )
+     LIMIT 1`
   ).bind(user.id, new Date().toISOString()).first();
   return { ...resolved, entitled: Boolean(activeSubscription) };
 }
@@ -935,7 +952,14 @@ async function adminRoute(request, env, user) {
       `SELECT
          (SELECT COUNT(*) FROM users WHERE role = 'customer') AS customers,
          (SELECT COUNT(*) FROM users WHERE role = 'customer' AND status = 'suspended') AS suspended_customers,
-         (SELECT COUNT(*) FROM subscriptions WHERE status = 'active' AND current_period_end > ?) AS active_subscriptions,
+         (SELECT COUNT(*) FROM subscriptions s WHERE s.status = 'active' AND s.current_period_end > ?
+           AND EXISTS (
+             SELECT 1 FROM payment_records p
+             WHERE p.subscription_id = s.id AND p.plan_key = s.plan_key
+               AND p.amount_minor = s.accepted_amount_minor AND p.currency = s.accepted_currency
+               AND p.period_start = s.current_period_start AND p.period_end = s.current_period_end
+               AND p.status IN ('successful', 'partially_refunded') AND p.verified_at IS NOT NULL
+           )) AS active_subscriptions,
          (SELECT COUNT(*) FROM subscriptions WHERE status = 'pending_payment') AS pending_subscriptions,
          (SELECT COUNT(*) FROM subscriptions WHERE status = 'expired' OR (status = 'active' AND current_period_end <= ?)) AS expired_subscriptions,
          (SELECT COUNT(*) FROM subscriptions WHERE status = 'cancelled') AS cancelled_subscriptions,
@@ -945,7 +969,15 @@ async function adminRoute(request, env, user) {
          (SELECT COALESCE(SUM(CASE WHEN status = 'partially_refunded' THEN amount_minor - COALESCE(refund_amount_minor, 0) ELSE amount_minor END), 0) FROM payment_records WHERE status IN ('successful', 'partially_refunded') AND verified_at >= ? AND verified_at <= ?) AS revenue_year_minor,
          (SELECT COALESCE(SUM(COALESCE(refund_amount_minor, amount_minor)), 0) FROM payment_records WHERE status IN ('refunded', 'partially_refunded') AND refunded_at >= ? AND refunded_at <= ?) AS refunds_month_minor,
          (SELECT COUNT(*) FROM payment_records WHERE status = 'failed') AS failed_payments,
-         (SELECT COUNT(*) FROM subscriptions WHERE status = 'active' AND cancel_at_period_end = 0 AND current_period_end > ? AND current_period_end <= ?) AS upcoming_renewals`
+         (SELECT COUNT(*) FROM subscriptions s WHERE s.status = 'active' AND s.cancel_at_period_end = 0
+           AND s.current_period_end > ? AND s.current_period_end <= ?
+           AND EXISTS (
+             SELECT 1 FROM payment_records p
+             WHERE p.subscription_id = s.id AND p.plan_key = s.plan_key
+               AND p.amount_minor = s.accepted_amount_minor AND p.currency = s.accepted_currency
+               AND p.period_start = s.current_period_start AND p.period_end = s.current_period_end
+               AND p.status IN ('successful', 'partially_refunded') AND p.verified_at IS NOT NULL
+           )) AS upcoming_renewals`
     ).bind(now, now, monthStart.toISOString(), now, yearStart.toISOString(), now,
       monthStart.toISOString(), now, now, renewalsCutoff).first();
     return json(summary);

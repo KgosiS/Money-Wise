@@ -1,6 +1,25 @@
-PRAGMA foreign_keys = ON;
+CREATE TABLE _pipwise_paid_platform_precondition (
+  ok INTEGER NOT NULL CHECK (ok = 1)
+);
 
-BEGIN TRANSACTION;
+INSERT INTO _pipwise_paid_platform_precondition (ok)
+SELECT CASE WHEN
+  (SELECT COUNT(*) FROM pragma_table_info('users')
+    WHERE name IN ('id', 'username', 'password_hash', 'password_salt', 'created_at')) = 5
+  AND
+  (SELECT COUNT(*) FROM pragma_table_info('users')
+    WHERE name IN ('email', 'role', 'status', 'terms_version', 'terms_accepted_at',
+      'risk_disclosure_version', 'risk_disclosure_accepted_at')) = 0
+  AND (SELECT COUNT(*) FROM users WHERE username = 'kgosi_fx') = 1
+  AND (SELECT COUNT(*) FROM sqlite_master
+    WHERE type = 'table' AND name IN (
+      'plans', 'plan_price_history', 'subscriptions', 'payment_records',
+      'activation_invitations', 'webhook_events', 'admin_audit_log',
+      'site_settings', 'customer_notifications'
+    )) = 0
+THEN 1 ELSE 0 END;
+
+DROP TABLE _pipwise_paid_platform_precondition;
 
 DROP INDEX IF EXISTS idx_only_one_private_user;
 
@@ -87,7 +106,10 @@ CREATE TABLE subscriptions (
   cancelled_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  CHECK (status != 'active' OR user_id IS NOT NULL)
+  CHECK (status != 'active' OR (
+    user_id IS NOT NULL AND current_period_start IS NOT NULL AND current_period_end IS NOT NULL
+    AND current_period_end > current_period_start
+  ))
 );
 
 CREATE INDEX idx_subscriptions_user_status
@@ -106,12 +128,108 @@ CREATE TABLE payment_records (
   status TEXT NOT NULL CHECK (status IN ('pending', 'successful', 'failed', 'refunded', 'partially_refunded', 'disputed')),
   user_id INTEGER REFERENCES users(id),
   subscription_id TEXT REFERENCES subscriptions(id) ON DELETE RESTRICT,
+  period_start TEXT,
+  period_end TEXT,
   created_at TEXT NOT NULL,
   verified_at TEXT,
   receipt_url TEXT,
   refund_amount_minor INTEGER CHECK (refund_amount_minor IS NULL OR refund_amount_minor >= 0),
-  refunded_at TEXT
+  refunded_at TEXT,
+  CHECK ((period_start IS NULL AND period_end IS NULL) OR (
+    period_start IS NOT NULL AND period_end IS NOT NULL AND period_end > period_start
+  )),
+  CHECK (status NOT IN ('successful', 'partially_refunded') OR (
+    subscription_id IS NOT NULL AND period_start IS NOT NULL AND period_end IS NOT NULL
+    AND verified_at IS NOT NULL
+  )),
+  CHECK (refund_amount_minor IS NULL OR refund_amount_minor <= amount_minor),
+  CHECK (status != 'partially_refunded' OR (
+    refund_amount_minor IS NOT NULL AND refund_amount_minor > 0
+    AND refund_amount_minor < amount_minor AND refunded_at IS NOT NULL
+  )),
+  CHECK (status != 'refunded' OR (
+    refunded_at IS NOT NULL AND (refund_amount_minor IS NULL OR refund_amount_minor = amount_minor)
+  ))
 );
+
+CREATE INDEX idx_payment_records_subscription_period
+  ON payment_records(subscription_id, period_start, period_end, status, verified_at);
+
+CREATE TRIGGER payment_records_revoke_subscription_after_update
+AFTER UPDATE ON payment_records
+WHEN OLD.subscription_id IS NOT NULL
+BEGIN
+  UPDATE subscriptions
+  SET status = 'suspended', updated_at = CURRENT_TIMESTAMP
+  WHERE id = OLD.subscription_id AND status = 'active'
+    AND NOT EXISTS (
+      SELECT 1 FROM payment_records p
+      WHERE p.subscription_id = subscriptions.id
+        AND p.plan_key = subscriptions.plan_key
+        AND p.amount_minor = subscriptions.accepted_amount_minor
+        AND p.currency = subscriptions.accepted_currency
+        AND p.period_start = subscriptions.current_period_start
+        AND p.period_end = subscriptions.current_period_end
+        AND p.status IN ('successful', 'partially_refunded')
+        AND p.verified_at IS NOT NULL
+    );
+END;
+
+CREATE TRIGGER payment_records_revoke_subscription_after_delete
+AFTER DELETE ON payment_records
+WHEN OLD.subscription_id IS NOT NULL
+BEGIN
+  UPDATE subscriptions
+  SET status = 'suspended', updated_at = CURRENT_TIMESTAMP
+  WHERE id = OLD.subscription_id AND status = 'active'
+    AND NOT EXISTS (
+      SELECT 1 FROM payment_records p
+      WHERE p.subscription_id = subscriptions.id
+        AND p.plan_key = subscriptions.plan_key
+        AND p.amount_minor = subscriptions.accepted_amount_minor
+        AND p.currency = subscriptions.accepted_currency
+        AND p.period_start = subscriptions.current_period_start
+        AND p.period_end = subscriptions.current_period_end
+        AND p.status IN ('successful', 'partially_refunded')
+        AND p.verified_at IS NOT NULL
+    );
+END;
+
+CREATE TRIGGER subscriptions_active_requires_verified_payment_insert
+BEFORE INSERT ON subscriptions
+WHEN NEW.status = 'active'
+BEGIN
+  SELECT RAISE(ABORT, 'active subscription requires a matching verified payment')
+  WHERE NOT EXISTS (
+    SELECT 1 FROM payment_records p
+    WHERE p.subscription_id = NEW.id
+      AND p.plan_key = NEW.plan_key
+      AND p.amount_minor = NEW.accepted_amount_minor
+      AND p.currency = NEW.accepted_currency
+      AND p.period_start = NEW.current_period_start
+      AND p.period_end = NEW.current_period_end
+      AND p.status IN ('successful', 'partially_refunded')
+      AND p.verified_at IS NOT NULL
+  );
+END;
+
+CREATE TRIGGER subscriptions_active_requires_verified_payment_update
+BEFORE UPDATE ON subscriptions
+WHEN NEW.status = 'active'
+BEGIN
+  SELECT RAISE(ABORT, 'active subscription requires a matching verified payment')
+  WHERE NOT EXISTS (
+    SELECT 1 FROM payment_records p
+    WHERE p.subscription_id = NEW.id
+      AND p.plan_key = NEW.plan_key
+      AND p.amount_minor = NEW.accepted_amount_minor
+      AND p.currency = NEW.accepted_currency
+      AND p.period_start = NEW.current_period_start
+      AND p.period_end = NEW.current_period_end
+      AND p.status IN ('successful', 'partially_refunded')
+      AND p.verified_at IS NOT NULL
+  );
+END;
 
 CREATE TABLE activation_invitations (
   id TEXT PRIMARY KEY,
@@ -123,6 +241,19 @@ CREATE TABLE activation_invitations (
   consumed_at INTEGER,
   created_at TEXT NOT NULL
 );
+
+CREATE TRIGGER activation_invitation_requires_verified_payment
+BEFORE INSERT ON activation_invitations
+BEGIN
+  SELECT RAISE(ABORT, 'activation invitation requires a matching verified payment')
+  WHERE NOT EXISTS (
+    SELECT 1 FROM payment_records p
+    WHERE p.provider_reference = NEW.payment_reference
+      AND p.subscription_id = NEW.subscription_id
+      AND p.status IN ('successful', 'partially_refunded')
+      AND p.verified_at IS NOT NULL
+  );
+END;
 
 CREATE TABLE webhook_events (
   event_key TEXT PRIMARY KEY,
@@ -174,5 +305,3 @@ VALUES
   ('business_name', '', CURRENT_TIMESTAMP),
   ('support_contact', '', CURRENT_TIMESTAMP),
   ('checkout_enabled', 'false', CURRENT_TIMESTAMP);
-
-COMMIT;

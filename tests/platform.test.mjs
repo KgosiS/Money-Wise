@@ -92,22 +92,25 @@ test("platform authorization enforces subscriptions, roles and per-user settings
          accepted_amount_minor, accepted_currency, price_accepted_at, terms_version, terms_accepted_at,
          risk_disclosure_version, risk_disclosure_accepted_at, provider, status, current_period_start,
          current_period_end, created_at, updated_at)
-       VALUES (?, ?, 'monthly', 1, 'Monthly', 1, 14900, 'ZAR', ?, 'terms-v1', ?, 'risk-v1', ?, 'example-provider', 'active', ?, ?, ?, ?)`
+       VALUES (?, ?, 'monthly', 1, 'Monthly', 1, 14900, 'ZAR', ?, 'terms-v1', ?, 'risk-v1', ?, 'example-provider', ?, ?, ?, ?, ?)`
     );
+    const subscriptionPeriods = new Map();
     for (const [userId, end] of [
       [activeCustomer, new Date(Date.now() + 60_000).toISOString()],
       [expiredCustomer, new Date(Date.now() - 60_000).toISOString()],
       [suspendedCustomer, new Date(Date.now() + 60_000).toISOString()],
     ]) {
-      addSubscription.run(`subscription-${userId}`, userId, now, now, now, now, end, now, now);
+      subscriptionPeriods.set(userId, { start: now, end });
+      addSubscription.run(`subscription-${userId}`, userId, now, now, now, "pending_payment", now, end, now, now);
     }
     db.prepare(
       `INSERT INTO payment_records
         (id, provider, provider_reference, customer_email, plan_key, amount_minor, currency, status,
-         user_id, subscription_id, created_at, verified_at)
+         user_id, subscription_id, period_start, period_end, created_at, verified_at)
        VALUES ('successful-payment', 'test', 'success-ref', 'active@example.test', 'monthly', 14900, 'ZAR',
-         'successful', ?, ?, ?, ?)`
-    ).run(activeCustomer, `subscription-${activeCustomer}`, now, now);
+         'successful', ?, ?, ?, ?, ?, ?)`
+    ).run(activeCustomer, `subscription-${activeCustomer}`,
+      subscriptionPeriods.get(activeCustomer).start, subscriptionPeriods.get(activeCustomer).end, now, now);
     db.prepare(
       `INSERT INTO payment_records
         (id, provider, provider_reference, customer_email, plan_key, amount_minor, currency, status,
@@ -118,10 +121,17 @@ test("platform authorization enforces subscriptions, roles and per-user settings
     db.prepare(
       `INSERT INTO payment_records
         (id, provider, provider_reference, customer_email, plan_key, amount_minor, currency, status,
-         refund_amount_minor, refunded_at, verified_at, created_at)
+         user_id, subscription_id, period_start, period_end, refund_amount_minor, refunded_at, verified_at, created_at)
        VALUES ('refunded-payment', 'test', 'refund-ref', 'active@example.test', 'monthly', 14900, 'ZAR',
-         'partially_refunded', 2500, ?, ?, ?)`
-    ).run(now, now, now);
+         'partially_refunded', ?, ?, ?, ?, 2500, ?, ?, ?)`
+    ).run(activeCustomer, `subscription-${activeCustomer}`,
+      subscriptionPeriods.get(activeCustomer).start, subscriptionPeriods.get(activeCustomer).end, now, now, now);
+    db.prepare("UPDATE subscriptions SET status = ? WHERE user_id = ?")
+      .run("active", activeCustomer);
+    db.prepare("UPDATE subscriptions SET status = ? WHERE user_id = ?")
+      .run("expired", expiredCustomer);
+    db.prepare("UPDATE subscriptions SET status = ? WHERE user_id = ?")
+      .run("suspended", suspendedCustomer);
 
     const sessions = [
       ["operator-session", 1],
@@ -161,7 +171,7 @@ test("platform authorization enforces subscriptions, roles and per-user settings
     assert.equal(adminSummary.revenue_year_minor, 27300);
     assert.equal(adminSummary.refunds_month_minor, 2500);
     assert.equal(adminSummary.failed_payments, 1);
-    assert.equal(adminSummary.upcoming_renewals, 2);
+    assert.equal(adminSummary.upcoming_renewals, 1);
     assert.equal((await fetch("/admin/payments", "operator-session")).status, 200);
 
     const activeSettings = await fetch("/settings", "active-session");
@@ -170,6 +180,9 @@ test("platform authorization enforces subscriptions, roles and per-user settings
     assert.equal((await fetch("/admin/summary", "active-session")).status, 403);
     assert.equal((await fetch("/settings", "expired-session")).status, 401);
     assert.equal((await fetch("/settings", "suspended-session")).status, 401);
+    db.prepare("UPDATE payment_records SET status = 'failed' WHERE subscription_id = ?")
+      .run(`subscription-${activeCustomer}`);
+    assert.equal((await fetch("/settings", "active-session")).status, 401);
 
     const plansResponse = await fetch("/plans");
     assert.equal(plansResponse.status, 200);
