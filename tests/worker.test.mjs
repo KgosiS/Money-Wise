@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import worker, { parseBiQuote } from "../worker.mjs";
 
 const env = {
@@ -24,6 +25,37 @@ test("API responses include security headers", async () => {
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
   assert.equal(response.headers.get("x-frame-options"), "DENY");
   assert.match(response.headers.get("content-security-policy"), /connect-src 'self' https:\/\/biquote\.io wss:\/\/biquote\.io/);
+});
+
+test("public branding assets are passed through to the Cloudflare asset binding", async () => {
+  const paths = [
+    ["/favicon.ico", "../favicon.ico", "image/vnd.microsoft.icon"],
+    ["/favicon.svg", "../favicon.svg", "image/svg+xml"],
+    ["/favicon-16x16.png", "../favicon-16x16.png", "image/png"],
+    ["/favicon-32x32.png", "../favicon-32x32.png", "image/png"],
+    ["/apple-touch-icon.png", "../apple-touch-icon.png", "image/png"],
+    ["/android-chrome-192x192.png", "../android-chrome-192x192.png", "image/png"],
+    ["/android-chrome-512x512.png", "../android-chrome-512x512.png", "image/png"],
+    ["/site.webmanifest", "../site.webmanifest", "application/manifest+json"],
+    ["/assets/pipwise-social-preview.png", "../assets/pipwise-social-preview.png", "image/png"],
+  ];
+  for (const [path, file, contentType] of paths) {
+    let assetRequest;
+    const assetContent = await readFile(new URL(file, import.meta.url));
+    const response = await worker.fetch(new Request(`https://pipwise.example${path}`), {
+      ASSETS: {
+        async fetch(request) {
+          assetRequest = request;
+          return new Response(assetContent, { headers: { "content-type": contentType } });
+        },
+      },
+    });
+    assert.equal(new URL(assetRequest.url).pathname, path);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), contentType);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), assetContent);
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  }
 });
 
 test("account setup rejects requests without a same-origin browser request", async () => {
