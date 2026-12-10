@@ -10,6 +10,8 @@ test("paid-platform migration preserves existing account data and bootstraps the
     db.prepare(
       "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?)"
     ).run("owner", "existing-hash", "existing-salt", "2026-01-01T00:00:00.000Z");
+    db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, 1, ?)")
+      .run("existing-session-hash", Date.now() + 60_000);
     db.prepare(
       "INSERT INTO preferences (user_id, settings_json, updated_at) VALUES (1, ?, ?)"
     ).run('{"balanceZar":450}', "2026-01-01T00:00:00.000Z");
@@ -25,11 +27,17 @@ test("paid-platform migration preserves existing account data and bootstraps the
 
     db.exec(await readFile(new URL("../migrations/0001_paid_platform.sql", import.meta.url), "utf8"));
 
-    assert.deepEqual({ ...db.prepare("SELECT username, role, status FROM users WHERE id = 1").get() }, {
+    assert.deepEqual({ ...db.prepare("SELECT username, password_hash, password_salt, role, status FROM users WHERE id = 1").get() }, {
       username: "owner",
+      password_hash: "existing-hash",
+      password_salt: "existing-salt",
       role: "admin",
       status: "active",
     });
+    assert.equal(
+      db.prepare("SELECT token_hash FROM sessions WHERE user_id = 1").get().token_hash,
+      "existing-session-hash",
+    );
     assert.equal(db.prepare("SELECT settings_json FROM preferences WHERE user_id = 1").get().settings_json, '{"balanceZar":450}');
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM reports WHERE user_id = 1").get().count, 1);
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM trades WHERE user_id = 1").get().count, 1);

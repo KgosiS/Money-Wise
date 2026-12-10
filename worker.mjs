@@ -38,6 +38,12 @@ function error(message, status = 400) {
   return json({ error: message }, status);
 }
 
+function logServerError(operation, cause) {
+  const name = typeof cause?.name === "string" ? cause.name.slice(0, 80) : "Error";
+  const message = typeof cause?.message === "string" ? cause.message.slice(0, 500) : "Unexpected error.";
+  console.error("PIPWISE request failed", { operation, name, message });
+}
+
 function secureHeaders(response) {
   const headers = new Headers(response.headers);
   headers.set("x-content-type-options", "nosniff");
@@ -195,8 +201,14 @@ async function setupAdmin(request, env) {
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
   const bucket = toBase64(await digest(`setup:${ip}`));
   const now = Date.now();
-  const existingLimit = await env.DB.prepare("SELECT window_started, attempts FROM auth_limits WHERE bucket = ?")
-    .bind(bucket).first();
+  let existingLimit;
+  try {
+    existingLimit = await env.DB.prepare("SELECT window_started, attempts FROM auth_limits WHERE bucket = ?")
+      .bind(bucket).first();
+  } catch (cause) {
+    logServerError("POST /api/auth/login auth_limits lookup", cause);
+    return error("Sign-in is temporarily unavailable. Please try again later.", 503);
+  }
   if (existingLimit && now - existingLimit.window_started < 15 * 60_000 && existingLimit.attempts >= 6) {
     return error("Too many setup attempts. Try again in 15 minutes.", 429);
   }
@@ -247,16 +259,22 @@ async function login(request, env) {
     return error("Too many sign-in attempts. Try again in 15 minutes.", 429);
   }
 
-  const user = await env.DB.prepare(
-    `SELECT id, username, email, password_hash, password_salt, role, status,
-       CASE WHEN role = 'admin' THEN 1 ELSE EXISTS (
-         SELECT 1 FROM subscriptions
-         WHERE subscriptions.user_id = users.id AND subscriptions.status = 'active'
-           AND subscriptions.current_period_end > ?
-       ) END AS entitled
-     FROM users WHERE username = ?`
-  )
-    .bind(new Date().toISOString(), body.username.toLowerCase()).first();
+  let user;
+  try {
+    user = await env.DB.prepare(
+      `SELECT id, username, email, password_hash, password_salt, role, status,
+         CASE WHEN role = 'admin' THEN 1 ELSE EXISTS (
+           SELECT 1 FROM subscriptions
+           WHERE subscriptions.user_id = users.id AND subscriptions.status = 'active'
+             AND subscriptions.current_period_end > ?
+         ) END AS entitled
+       FROM users WHERE username = ?`
+    )
+      .bind(new Date().toISOString(), body.username.toLowerCase()).first();
+  } catch (cause) {
+    logServerError("POST /api/auth/login user lookup", cause);
+    return error("Sign-in is temporarily unavailable. Please try again later.", 503);
+  }
   const salt = user ? fromBase64(user.password_salt) : new Uint8Array(16);
   const candidateHash = await derivePassword(body.password, salt);
   const passwordMatches = Boolean(user && equalBytes(candidateHash, fromBase64(user.password_hash)));
@@ -1017,7 +1035,7 @@ export default {
     try {
       return secureHeaders(await route(request, env));
     } catch (cause) {
-      console.error("PIPWISE request failed", cause);
+      logServerError(`${request.method} ${new URL(request.url).pathname}`, cause);
       return secureHeaders(error("The request could not be completed. Check Worker logs for details.", 500));
     }
   },

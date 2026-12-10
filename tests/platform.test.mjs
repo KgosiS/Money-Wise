@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../worker.mjs";
@@ -19,9 +19,29 @@ function createD1(db) {
       async all() {
         return { results: db.prepare(sql).all(...values) };
       },
+      async run() {
+        return db.prepare(sql).run(...values);
+      },
     };
   };
   return { prepare };
+}
+
+async function passwordHash(password, salt) {
+  const key = await webcrypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await webcrypto.subtle.deriveBits({
+    name: "PBKDF2",
+    hash: "SHA-256",
+    salt,
+    iterations: 100_000,
+  }, key, 256);
+  return Buffer.from(bits).toString("base64");
 }
 
 function sessionCookie(token) {
@@ -33,9 +53,11 @@ test("platform authorization enforces subscriptions, roles and per-user settings
   const db = new DatabaseSync(":memory:");
   try {
     db.exec(await readFile(new URL("../schema.sql", import.meta.url), "utf8"));
+    const adminPassword = "Local-Test-Admin-Password-123";
+    const adminSalt = webcrypto.getRandomValues(new Uint8Array(16));
     db.prepare(
-      "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES ('operator', 'hash', 'salt', ?)"
-    ).run(new Date().toISOString());
+      "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES ('operator', ?, ?, ?)"
+    ).run(await passwordHash(adminPassword, adminSalt), Buffer.from(adminSalt).toString("base64"), new Date().toISOString());
     db.exec(await readFile(new URL("../migrations/0001_paid_platform.sql", import.meta.url), "utf8"));
 
     const insertCustomer = db.prepare(
@@ -74,6 +96,18 @@ test("platform authorization enforces subscriptions, roles and per-user settings
       headers: token ? { cookie: `pipwise_session=${token}` } : {},
     }), env);
 
+    const loginResponse = await worker.fetch(new Request("https://pipwise.example/api/auth/login", {
+      method: "POST",
+      headers: {
+        origin: "https://pipwise.example",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ username: "operator", password: adminPassword }),
+    }), env);
+    assert.equal(loginResponse.status, 200);
+    assert.equal((await loginResponse.json()).user.role, "admin");
+    assert.match(loginResponse.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=Strict/);
+
     const adminResponse = await fetch("/admin/summary", "operator-session");
     assert.equal(adminResponse.status, 200);
     assert.equal((await adminResponse.json()).customers, 3);
@@ -91,6 +125,36 @@ test("platform authorization enforces subscriptions, roles and per-user settings
     assert.equal(plans.length, 2);
     assert.ok(plans.every((plan) => plan.amountMinor === null && !plan.enabled && !plan.checkoutEnabled));
   } finally {
+    db.close();
+  }
+});
+
+test("legacy schema login logs the missing migration column without credentials", async () => {
+  const db = new DatabaseSync(":memory:");
+  const originalError = console.error;
+  const logs = [];
+  try {
+    db.exec(await readFile(new URL("../schema.sql", import.meta.url), "utf8"));
+    console.error = (...args) => logs.push(args);
+    const password = "Never-Log-This-Password-123";
+    const response = await worker.fetch(new Request("https://pipwise.example/api/auth/login", {
+      method: "POST",
+      headers: {
+        origin: "https://pipwise.example",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ username: "kgosi_fx", password }),
+    }), { DB: createD1(db) });
+
+    assert.equal(response.status, 503);
+    assert.match((await response.json()).error, /temporarily unavailable/);
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0][0], "PIPWISE request failed");
+    assert.equal(logs[0][1].operation, "POST /api/auth/login user lookup");
+    assert.match(logs[0][1].message, /no such column: email/);
+    assert.doesNotMatch(JSON.stringify(logs), /kgosi_fx|Never-Log-This-Password-123/);
+  } finally {
+    console.error = originalError;
     db.close();
   }
 });
