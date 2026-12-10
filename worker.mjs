@@ -138,14 +138,27 @@ async function requestUser(request, env) {
     .find((part) => part.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1);
   if (!token) return null;
   const tokenHash = toBase64(await digest(token));
+  const now = new Date().toISOString();
   const row = await env.DB.prepare(
-    "SELECT users.id, users.username FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ? AND sessions.expires_at > ?"
-  ).bind(tokenHash, Date.now()).first();
-  return row ? { id: row.id, username: row.username } : null;
+    `SELECT users.id, users.username, users.email, users.role, users.status
+     FROM sessions
+     JOIN users ON users.id = sessions.user_id
+     WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND users.status = 'active'
+       AND (users.role = 'admin' OR EXISTS (
+         SELECT 1 FROM subscriptions
+         WHERE subscriptions.user_id = users.id AND subscriptions.status = 'active'
+           AND subscriptions.current_period_end > ?
+       ))`
+  ).bind(tokenHash, Date.now(), now).first();
+  return row ?? null;
 }
 
 async function requireUser(request, env) {
   return await requestUser(request, env) ?? false;
+}
+
+function publicUser(user) {
+  return { id: user.id, username: user.username, email: user.email ?? null, role: user.role };
 }
 
 function sessionCookie(token, maxAge) {
@@ -164,11 +177,21 @@ async function createSession(userId, env) {
 }
 
 async function register(request, env) {
+  return error("Customer registration is disabled. A verified payment and activation invitation are required.", 410);
+}
+
+async function setupStatus(env) {
+  const existing = await env.DB.prepare("SELECT id FROM users LIMIT 1").first();
+  return json({ setupAvailable: !existing });
+}
+
+async function setupAdmin(request, env) {
   if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
-  if (!env.PIPWISE_SETUP_SECRET) return error("Initial account setup is not configured.", 503);
+  if (!env.PIPWISE_SETUP_SECRET) return error("Initial administrator setup is not configured.", 503);
   let body;
   try { body = await readJson(request); } catch (cause) { return error(cause.message); }
   if (!isRecord(body)) return error("Request body must be a JSON object.");
+
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
   const bucket = toBase64(await digest(`setup:${ip}`));
   const now = Date.now();
@@ -179,31 +202,30 @@ async function register(request, env) {
   }
   if (!await verifySecret(body.setupCode, env.PIPWISE_SETUP_SECRET)) {
     const windowExpired = !existingLimit || now - existingLimit.window_started >= 15 * 60_000;
-    const windowStarted = windowExpired ? now : existingLimit.window_started;
-    const attempts = windowExpired ? 1 : existingLimit.attempts + 1;
     await env.DB.prepare(
       "INSERT INTO auth_limits (bucket, window_started, attempts) VALUES (?, ?, ?) ON CONFLICT(bucket) DO UPDATE SET window_started = excluded.window_started, attempts = excluded.attempts"
-    ).bind(bucket, windowStarted, attempts).run();
+    ).bind(bucket, windowExpired ? now : existingLimit.window_started, windowExpired ? 1 : existingLimit.attempts + 1).run();
     return error("The setup code is incorrect.", 403);
   }
-  await env.DB.prepare("DELETE FROM auth_limits WHERE bucket = ?").bind(bucket).run();
   if (!validUsername(body.username) || !validPassword(body.password)) {
     return error("Use a 3–64 character username and a password of at least 12 characters.");
   }
   const existing = await env.DB.prepare("SELECT id FROM users LIMIT 1").first();
-  if (existing) return error("The private account has already been created.", 409);
+  if (existing) return error("Administrator setup is only available before the first account is created.", 409);
 
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const passwordHash = toBase64(await derivePassword(body.password, salt));
-  const createdAt = new Date().toISOString();
   try {
     const user = await env.DB.prepare(
-      "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?) RETURNING id, username"
-    ).bind(body.username.toLowerCase(), passwordHash, toBase64(salt), createdAt).first();
+      "INSERT INTO users (username, password_hash, password_salt, role, status, created_at) VALUES (?, ?, ?, 'admin', 'active', ?) RETURNING id, username, email, role"
+    ).bind(body.username.toLowerCase(), passwordHash, toBase64(salt), new Date().toISOString()).first();
+    await env.DB.prepare("DELETE FROM auth_limits WHERE bucket = ?").bind(bucket).run();
     const session = await createSession(user.id, env);
-    return json({ user }, 201, { "set-cookie": sessionCookie(session.token, session.maxAge) });
+    return json({ user: publicUser(user) }, 201, {
+      "set-cookie": sessionCookie(session.token, session.maxAge),
+    });
   } catch (cause) {
-    if (cause.message?.includes("UNIQUE")) return error("A private account already exists.", 409);
+    if (cause.message?.includes("UNIQUE")) return error("Administrator setup is only available before the first account is created.", 409);
     throw cause;
   }
 }
@@ -225,8 +247,16 @@ async function login(request, env) {
     return error("Too many sign-in attempts. Try again in 15 minutes.", 429);
   }
 
-  const user = await env.DB.prepare("SELECT id, username, password_hash, password_salt FROM users WHERE username = ?")
-    .bind(body.username.toLowerCase()).first();
+  const user = await env.DB.prepare(
+    `SELECT id, username, email, password_hash, password_salt, role, status,
+       CASE WHEN role = 'admin' THEN 1 ELSE EXISTS (
+         SELECT 1 FROM subscriptions
+         WHERE subscriptions.user_id = users.id AND subscriptions.status = 'active'
+           AND subscriptions.current_period_end > ?
+       ) END AS entitled
+     FROM users WHERE username = ?`
+  )
+    .bind(new Date().toISOString(), body.username.toLowerCase()).first();
   const salt = user ? fromBase64(user.password_salt) : new Uint8Array(16);
   const candidateHash = await derivePassword(body.password, salt);
   const passwordMatches = Boolean(user && equalBytes(candidateHash, fromBase64(user.password_hash)));
@@ -239,9 +269,11 @@ async function login(request, env) {
     ).bind(bucket, windowStarted, attempts).run();
     return error("Username or password is incorrect.", 401);
   }
+  if (user.status !== "active") return error("This account is suspended.", 403);
+  if (!user.entitled) return error("An active, verified subscription is required.", 402);
   await env.DB.prepare("DELETE FROM auth_limits WHERE bucket = ?").bind(bucket).run();
   const session = await createSession(user.id, env);
-  return json({ user: { id: user.id, username: user.username } }, 200, {
+  return json({ user: publicUser(user) }, 200, {
     "set-cookie": sessionCookie(session.token, session.maxAge),
   });
 }
@@ -749,18 +781,220 @@ async function handleNews(request, env, user) {
   return json(event, 201);
 }
 
+function adminAuditStatement(env, user, action, subjectId = null, details = {}) {
+  return env.DB.prepare(
+    "INSERT INTO admin_audit_log (actor_user_id, action, subject_user_id, details_json, created_at) VALUES (?, ?, ?, ?, ?)"
+  ).bind(user.id, action, subjectId, JSON.stringify(details), new Date().toISOString());
+}
+
+async function publicPlans(env) {
+  const rows = await env.DB.prepare(
+    "SELECT plan_key, name, description, interval_months, currency, amount_minor, features_json, enabled FROM plans ORDER BY interval_months"
+  ).all();
+  return rows.results.map((plan) => ({
+    planKey: plan.plan_key,
+    name: plan.name,
+    description: plan.description,
+    intervalMonths: plan.interval_months,
+    currency: plan.currency,
+    amountMinor: plan.amount_minor,
+    features: JSON.parse(plan.features_json),
+    enabled: Boolean(plan.enabled),
+    checkoutEnabled: false,
+  }));
+}
+
+async function publicSiteSettings(env) {
+  const rows = await env.DB.prepare(
+    "SELECT setting_key, setting_value FROM site_settings WHERE setting_key IN ('business_name', 'support_contact')"
+  ).all();
+  return Object.fromEntries(rows.results.map((row) => [row.setting_key, row.setting_value]));
+}
+
+async function adminRoute(request, env, user) {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  if (user.role !== "admin") return error("Administrator access is required.", 403);
+
+  if (path === "/api/admin/summary" && request.method === "GET") {
+    const now = new Date().toISOString();
+    const summary = await env.DB.prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM users WHERE role = 'customer') AS customers,
+         (SELECT COUNT(*) FROM users WHERE role = 'customer' AND status = 'suspended') AS suspended_customers,
+         (SELECT COUNT(*) FROM subscriptions WHERE status = 'active' AND current_period_end > ?) AS active_subscriptions,
+         (SELECT COUNT(*) FROM subscriptions WHERE status = 'pending_payment') AS pending_subscriptions,
+         (SELECT COUNT(*) FROM subscriptions WHERE status = 'expired' OR (status = 'active' AND current_period_end <= ?)) AS expired_subscriptions,
+         (SELECT COUNT(*) FROM subscriptions WHERE status = 'cancelled') AS cancelled_subscriptions,
+         (SELECT COUNT(*) FROM payment_records WHERE status = 'pending') AS pending_payments,
+         (SELECT COUNT(*) FROM webhook_events WHERE result = 'failed') AS failed_webhooks`
+    ).bind(now, now).first();
+    return json(summary);
+  }
+
+  if (path === "/api/admin/customers" && request.method === "GET") {
+    const search = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
+    const status = url.searchParams.get("status");
+    const rows = await env.DB.prepare(
+      `SELECT u.id, u.username, u.email, u.status, u.created_at AS createdAt,
+         (SELECT s.plan_key FROM subscriptions s WHERE s.user_id = u.id ORDER BY s.created_at DESC LIMIT 1) AS planKey,
+         (SELECT s.status FROM subscriptions s WHERE s.user_id = u.id ORDER BY s.created_at DESC LIMIT 1) AS subscriptionStatus,
+         (SELECT s.current_period_end FROM subscriptions s WHERE s.user_id = u.id ORDER BY s.created_at DESC LIMIT 1) AS periodEnd
+       FROM users u
+       WHERE u.role = 'customer'
+         AND (? = '' OR u.username LIKE '%' || ? || '%' OR u.email LIKE '%' || ? || '%')
+         AND (? IS NULL OR u.status = ?)
+       ORDER BY u.id DESC LIMIT 200`
+    ).bind(search, search, search, status, status).all();
+    return json(rows.results);
+  }
+
+  if (path === "/api/admin/subscriptions" && request.method === "GET") {
+    const rows = await env.DB.prepare(
+      `SELECT s.id, s.user_id AS userId, u.username, u.email, s.plan_key AS planKey,
+         s.status, s.current_period_start AS periodStart, s.current_period_end AS periodEnd,
+         s.cancel_at_period_end AS cancelAtPeriodEnd, s.cancelled_at AS cancelledAt, s.created_at AS createdAt
+       FROM subscriptions s LEFT JOIN users u ON u.id = s.user_id
+       ORDER BY s.created_at DESC LIMIT 250`
+    ).all();
+    return json(rows.results);
+  }
+
+  if (path === "/api/admin/payments" && request.method === "GET") {
+    const rows = await env.DB.prepare(
+      `SELECT id, customer_email AS email, provider_reference AS reference, plan_key AS planKey,
+         amount_minor AS amountMinor, currency, status, created_at AS createdAt, verified_at AS verifiedAt
+       FROM payment_records ORDER BY created_at DESC LIMIT 250`
+    ).all();
+    return json(rows.results);
+  }
+
+  if (path === "/api/admin/webhooks" && request.method === "GET") {
+    const rows = await env.DB.prepare(
+      "SELECT event_key AS eventKey, event_type AS eventType, provider_reference AS reference, result, created_at AS createdAt FROM webhook_events ORDER BY created_at DESC LIMIT 100"
+    ).all();
+    return json(rows.results);
+  }
+
+  if (path === "/api/admin/audit" && request.method === "GET") {
+    const rows = await env.DB.prepare(
+      "SELECT a.id, u.username AS actor, a.action, a.subject_user_id AS subjectId, a.details_json AS details, a.created_at AS createdAt FROM admin_audit_log a LEFT JOIN users u ON u.id = a.actor_user_id ORDER BY a.created_at DESC LIMIT 100"
+    ).all();
+    return json(rows.results.map((row) => ({ ...row, details: JSON.parse(row.details) })));
+  }
+
+  if (path === "/api/admin/plans" && request.method === "GET") {
+    return json(await publicPlans(env));
+  }
+
+  if (path === "/api/admin/plans" && request.method === "PUT") {
+    if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
+    let body;
+    try { body = await readJson(request); } catch (cause) { return error(cause.message); }
+    if (!isRecord(body) || !["monthly", "annual"].includes(body.planKey) ||
+        !(body.amountMinor === null || Number.isSafeInteger(body.amountMinor) && body.amountMinor > 0) ||
+        typeof body.enabled !== "boolean" ||
+        typeof body.description !== "string" || body.description.trim().length > 240 ||
+        !Array.isArray(body.features) || body.features.length > 20 ||
+        body.features.some((feature) => typeof feature !== "string" || !feature.trim() || feature.length > 120)) {
+      return error("Enter a plan, description, positive ZAR price or leave it unset, enabled flag, and up to 20 short features.");
+    }
+    if (body.enabled && body.amountMinor === null) return error("Set a plan price before enabling that plan.");
+    const result = await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE plans SET amount_minor = ?, enabled = ?, description = ?, features_json = ?, updated_at = ? WHERE plan_key = ?"
+      ).bind(body.amountMinor, Number(body.enabled), body.description.trim(),
+        JSON.stringify(body.features.map((feature) => feature.trim())), new Date().toISOString(), body.planKey),
+      adminAuditStatement(env, user, "plan.updated", null, {
+        planKey: body.planKey,
+        amountMinor: body.amountMinor,
+        enabled: body.enabled,
+      }),
+    ]);
+    if (result[0]?.meta?.changes === 0) return error("Subscription plan was not found.", 404);
+    return json((await publicPlans(env)).find((plan) => plan.planKey === body.planKey));
+  }
+
+  if (path === "/api/admin/site-settings" && request.method === "GET") {
+    return json(await publicSiteSettings(env));
+  }
+
+  if (path === "/api/admin/site-settings" && request.method === "PUT") {
+    if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
+    let body;
+    try { body = await readJson(request); } catch (cause) { return error(cause.message); }
+    const businessName = typeof body?.businessName === "string" ? body.businessName.trim() : null;
+    const supportContact = typeof body?.supportContact === "string" ? body.supportContact.trim() : null;
+    const validEmail = supportContact && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportContact);
+    let validUrl = false;
+    if (supportContact?.startsWith("https://")) {
+      try { validUrl = new URL(supportContact).protocol === "https:"; } catch {}
+    }
+    if (!isRecord(body) || businessName === null || businessName.length > 120 ||
+        supportContact === null || supportContact.length > 200 ||
+        supportContact && !validEmail && !validUrl) {
+      return error("Enter a business name up to 120 characters and a public support email or HTTPS URL.");
+    }
+    const now = new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO site_settings (setting_key, setting_value, updated_at) VALUES ('business_name', ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at"
+      ).bind(businessName, now),
+      env.DB.prepare(
+        "INSERT INTO site_settings (setting_key, setting_value, updated_at) VALUES ('support_contact', ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at"
+      ).bind(supportContact, now),
+      adminAuditStatement(env, user, "site-settings.updated", null, { businessName, supportContactConfigured: Boolean(supportContact) }),
+    ]);
+    return json({ business_name: businessName, support_contact: supportContact });
+  }
+
+  const customerMatch = path.match(/^\/api\/admin\/customers\/(\d+)$/);
+  if (customerMatch && request.method === "PATCH") {
+    if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
+    let body;
+    try { body = await readJson(request); } catch (cause) { return error(cause.message); }
+    const id = Number(customerMatch[1]);
+    if (!isRecord(body) || !["active", "suspended"].includes(body.status)) {
+      return error("Customer status must be active or suspended.");
+    }
+    const existing = await env.DB.prepare(
+      "SELECT id FROM users WHERE id = ? AND role = 'customer'"
+    ).bind(id).first();
+    if (!existing) return error("Customer not found.", 404);
+    const statements = [
+      env.DB.prepare("UPDATE users SET status = ? WHERE id = ? AND role = 'customer'").bind(body.status, id),
+    ];
+    if (body.status === "suspended") {
+      statements.push(env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(id));
+    }
+    statements.push(adminAuditStatement(env, user, `customer.${body.status}`, id));
+    await env.DB.batch(statements);
+    return json({ id, status: body.status });
+  }
+
+  return error("Not found.", 404);
+}
+
 async function route(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
   if (!path.startsWith("/api/")) return env.ASSETS.fetch(request);
 
   if (path === "/api/auth/register" && request.method === "POST") return register(request, env);
+  if (path === "/api/auth/setup-status" && request.method === "GET") return setupStatus(env);
+  if (path === "/api/auth/setup" && request.method === "POST") return setupAdmin(request, env);
   if (path === "/api/auth/login" && request.method === "POST") return login(request, env);
   if (path === "/api/auth/logout" && request.method === "POST") return logout(request, env);
   if (path === "/api/auth/reset" && request.method === "POST") return resetPassword(request, env);
   if (path === "/api/auth/me" && request.method === "GET") {
-    const user = await requestUser(request, env);
-    return user ? json({ user }) : error("Authentication required.", 401);
+    const user = await requireUser(request, env);
+    return user ? json({ user: publicUser(user) }) : error("Authentication required.", 401);
+  }
+  if (path === "/api/plans" && request.method === "GET") {
+    return json(await publicPlans(env));
+  }
+  if (path === "/api/site-config" && request.method === "GET") {
+    return json(await publicSiteSettings(env));
   }
   if (path === "/api/market" && request.method === "GET") {
     const user = await requireUser(request, env);
@@ -769,6 +1003,7 @@ async function route(request, env) {
 
   const user = await requireUser(request, env);
   if (!user) return error("Authentication required.", 401);
+  if (path.startsWith("/api/admin/")) return adminRoute(request, env, user);
   if (path === "/api/market/candles") return handleStreamCandle(request, env);
   if (path === "/api/settings") return handleSettings(request, env, user);
   if (path === "/api/reports") return handleReports(request, env, user);

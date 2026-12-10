@@ -1,6 +1,8 @@
 # PIPWISE
 
-Private GBP/USD research dashboard for one user. The interface is dependency-free HTML, CSS and JavaScript. The backend is a Cloudflare Worker with D1 storage; it never places broker orders.
+PIPWISE is a private GBP/USD research dashboard being prepared for a subscription-based, multi-user service. The dependency-free HTML, CSS and JavaScript frontend and Cloudflare Worker/D1 backend preserve per-user settings, reports, journal entries and manually entered news. PIPWISE does not place broker orders.
+
+Subscription checkout, payment verification, customer activation and customer self-registration are **not implemented or enabled**. The public plans are informational, prices are unset by default, and plan configuration cannot start a payment. The migrated existing account is the operator administrator; customer access requires an active, verified subscription, which cannot currently be created through the application.
 
 ## Market data and history limits
 
@@ -22,18 +24,20 @@ These pricing pages were checked on 2026-12-09. Free-tier terms can change; rech
 
 ```text
 .
-├── index.html             Private login and responsive dashboard
+├── index.html             Public product page, private login, dashboard and admin UI
 ├── script.js              UI, API client, chart drawing and journal
 ├── styles.css             Responsive dark financial dashboard styles
 ├── worker.mjs             Authentication, BiQuote proxy, candle storage and validation
 ├── analysis.mjs           OHLC validation, indicators, analysis and sizing
 ├── schema.sql             D1 schema
+├── migrations/            One-time D1 upgrades
 ├── wrangler.toml          Cloudflare Worker and D1 bindings
 ├── .assetsignore          Prevents server code, secrets and schema from public assets
 ├── _headers               Content Security Policy and static security headers
 └── tests/
     ├── analysis.test.mjs  Indicator, data validation and position-size tests
-    └── worker.test.mjs    Authentication boundary and security-header tests
+    ├── migration.test.mjs Legacy data preservation and admin bootstrap tests
+    └── worker.test.mjs    Authentication, routing and security-header tests
 ```
 
 ## Local analysis tests
@@ -44,15 +48,22 @@ If Node.js is already available, its built-in test runner can be used; there are
 node --test tests/*.test.mjs
 ```
 
-The dashboard requires the Worker API, so serving static files alone is intentionally insufficient. Deployment does not require installing Node.js on your computer:
+The dashboard requires the Worker API, so serving static files alone is intentionally insufficient. Before deploying the new Worker, prepare D1 first because the Worker depends on the paid-platform migration:
 
-1. Use the existing Cloudflare Workers Builds project for this GitHub repository; keep its Worker name and D1 binding as configured in `wrangler.toml`.
-2. In Cloudflare's D1 dashboard, open the `pipwise` database and run the contents of `schema.sql`. Its `CREATE TABLE IF NOT EXISTS` statements preserve existing account, settings, report and journal data while adding the candle store.
-3. In the Worker settings, set `PIPWISE_SETUP_SECRET` as a secret. Do not put it in GitHub source, frontend code or a committed file.
-4. Trigger a deployment through the configured Workers Builds workflow. Keep the project on Cloudflare's Free plan; verify account setup does not require a card and stop if it does.
-5. Visit the Worker URL over HTTPS, choose **First-time setup**, and enter the setup secret to create the single account. Further registrations are rejected.
+1. Keep the existing Cloudflare Workers Builds project, Worker name and D1 binding from `wrangler.toml`. Do not select a paid plan or add paid infrastructure.
+2. For an existing installation, leave its current tables and user data in place and run `migrations/0001_paid_platform.sql` exactly once against the `pipwise` D1 database. This preserves existing user-owned data, promotes the first existing account to operator admin, and creates disabled ZAR plan records. Do not run this migration a second time.
+3. For a brand-new database only, run `schema.sql` first and then `migrations/0001_paid_platform.sql`. If there are no existing users, the sign-in screen offers a one-time operator account setup protected by `PIPWISE_SETUP_SECRET`; this does not create a customer account. The migration enforces a single administrator.
+4. In Worker settings, set `PIPWISE_SETUP_SECRET` as a secret. Never put it in GitHub source, frontend code or a committed file. If creating a new administrator, use the HTTPS site and keep the secret private.
+5. After D1 is ready, trigger deployment through the configured Workers Builds workflow. Do not push/deploy a Worker that expects the new schema before the migration has succeeded.
+6. Use the existing admin account to configure business/contact placeholders and optional plan descriptions. Prices remain unset and checkout remains hard-disabled. Customer registration requests return `410 Gone`; do not advertise enrollment as open.
 
 No BiQuote credential is needed. The Worker refreshes the quote no more often than every 20 seconds and OHLC snapshots no more than once per minute when requested; a healthy browser SignalR connection avoids recurring market polling. Stream disconnects use bounded exponential reconnect and a REST refresh. Provider `429` responses surface their `Retry-After` header. Stale data, closed markets, invalid bars, candle gaps and incomplete history force NO TRADE.
+
+## Subscription launch blockers
+
+Do not enable payments or customer activation until the payment provider's current South African merchant eligibility, recurring-card support, fees, settlement and account prerequisites have been verified from current official documentation or directly with the provider. No checkout, payment-start route, signed webhook handler, invitation redemption, cancellation/refund automation or billing dependency is available yet. Do not collect customer payments manually through the dashboard.
+
+The public terms, privacy and contact copy is explicitly placeholder content. Identify the operator and obtain appropriate South African legal review, including applicable privacy, consumer, refund and cancellation requirements, before accepting customers. Do not treat `noindex`, robots metadata or any frontend restriction as an access-control mechanism; private data remains protected by Worker authentication and user-scoped database queries.
 
 ## Password recovery
 

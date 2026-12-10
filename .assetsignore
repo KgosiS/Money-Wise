@@ -4,6 +4,7 @@ wrangler.toml
 README.md
 .assetsignore
 tests/**
+migrations/**
 .git/**
 .dev.vars
 .dev.vars.*

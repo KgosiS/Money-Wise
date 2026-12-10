@@ -21,6 +21,7 @@ const pageTitles = {
   journal: "Trade journal",
   history: "Report history",
   settings: "Settings",
+  admin: "Administration",
 };
 const state = {
   user: null,
@@ -73,9 +74,26 @@ async function api(path, options = {}) {
 function showAuth(message = "") {
   stopMarketStream();
   state.user = null;
+  $("#public-site").classList.add("hidden");
   $("#application").classList.add("hidden");
   $("#auth-screen").classList.remove("hidden");
   if (message) showAuthMessage(message);
+  api("/auth/setup-status").then(({ setupAvailable }) => {
+    $("#login-form").classList.toggle("hidden", setupAvailable);
+    $("#initial-admin-form").classList.toggle("hidden", !setupAvailable);
+    $("#auth-footnote").textContent = setupAvailable
+      ? "This one-time setup creates only the operator account. Customer registration remains disabled."
+      : "Customer account activation is unavailable until paid checkout is verified and enabled.";
+  }).catch((cause) => showAuthMessage(cause.message));
+}
+
+function showLanding() {
+  stopMarketStream();
+  state.user = null;
+  $("#application").classList.add("hidden");
+  $("#auth-screen").classList.add("hidden");
+  $("#public-site").classList.remove("hidden");
+  loadPublicDetails();
 }
 
 function showAuthMessage(message, kind = "error") {
@@ -87,6 +105,8 @@ function showAuthMessage(message, kind = "error") {
 function showApplication(user) {
   state.user = user;
   $("#account-name").textContent = user.username;
+  $$(".admin-only").forEach((item) => item.classList.toggle("hidden", user.role !== "admin"));
+  $("#public-site").classList.add("hidden");
   $("#auth-screen").classList.add("hidden");
   $("#application").classList.remove("hidden");
   navigate(location.hash.slice(1) || "dashboard");
@@ -186,12 +206,14 @@ function forexSessionOpen(now = new Date()) {
 
 function navigate(page) {
   if (!pageTitles[page]) page = "dashboard";
+  if (page === "admin" && state.user?.role !== "admin") page = "dashboard";
   $$(".page").forEach((section) => section.classList.toggle("active", section.id === `page-${page}`));
   $$(".nav-link[data-page]").forEach((button) => button.classList.toggle("active", button.dataset.page === page));
   $("#page-title").textContent = pageTitles[page];
   $("#sidebar").classList.remove("open");
   if (location.hash !== `#${page}`) history.replaceState(null, "", `#${page}`);
   if (page === "chart") requestAnimationFrame(drawCharts);
+  if (page === "admin") loadAdminData();
 }
 
 function calculateForSettings(stopPips, quoteSpreadPips = null) {
@@ -1237,14 +1259,263 @@ async function removeNews(id) {
   }
 }
 
-function showLoginForm(registering) {
-  $("#login-form").classList.toggle("hidden", registering);
-  $("#register-form").classList.toggle("hidden", !registering);
-  $("#login-tab").classList.toggle("active", !registering);
-  $("#register-tab").classList.toggle("active", registering);
-  $("#login-tab").setAttribute("aria-selected", String(!registering));
-  $("#register-tab").setAttribute("aria-selected", String(registering));
-  $("#auth-message").classList.add("hidden");
+function setPublicPlan(plan) {
+  if (!plan) return;
+  const prefix = plan.planKey === "annual" ? "annual" : "monthly";
+  $(`#public-${prefix}-name`).textContent = plan.name;
+  $(`#public-${prefix}-description`).textContent = plan.description;
+  $(`#public-${prefix}-price`).textContent = Number.isSafeInteger(plan.amountMinor) && plan.amountMinor > 0
+    ? `${new Intl.NumberFormat("en-ZA", { style: "currency", currency: "ZAR" }).format(plan.amountMinor / 100)} / ${prefix === "annual" ? "year" : "month"}`
+    : "Price to be configured";
+  const list = $(`#public-${prefix}-features`);
+  list.replaceChildren();
+  const features = Array.isArray(plan.features) && plan.features.length
+    ? plan.features
+    : ["GBP/USD research workspace", "Charts, risk tools and personal journal"];
+  for (const feature of features) {
+    const item = document.createElement("li");
+    item.textContent = feature;
+    list.append(item);
+  }
+}
+
+async function loadPublicDetails() {
+  try {
+    const [plans, settings] = await Promise.all([api("/plans"), api("/site-config")]);
+    plans.forEach(setPublicPlan);
+    $("#public-business-name").textContent = settings.business_name || "Operator identity will be published before enrollment opens.";
+    const contact = settings.support_contact ?? "";
+    const target = $("#public-contact");
+    target.replaceChildren();
+    if (!contact) {
+      target.textContent = "Business identity and support contact will be published before enrollment opens.";
+      return;
+    }
+    const link = document.createElement("a");
+    link.textContent = contact;
+    link.href = contact.includes("@") ? `mailto:${contact}` : contact;
+    target.append(link);
+  } catch (cause) {
+    $("#public-status").textContent = `Plan information is temporarily unavailable: ${cause.message}`;
+  }
+}
+
+function showAdminMessage(message, kind = "info") {
+  const target = $("#admin-message");
+  target.textContent = message;
+  target.className = `notice ${kind === "error" ? "notice-warning" : "notice-info"}`;
+}
+
+function adminDate(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isFinite(date.getTime())
+    ? new Intl.DateTimeFormat("en-ZA", {
+      timeZone: "Africa/Johannesburg",
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(date)
+    : "—";
+}
+
+function adminCell(row, value) {
+  const cell = document.createElement("td");
+  cell.textContent = value == null || value === "" ? "—" : String(value);
+  row.append(cell);
+  return cell;
+}
+
+function adminEmptyRow(target, message, columns) {
+  target.replaceChildren();
+  const row = document.createElement("tr");
+  const cell = document.createElement("td");
+  cell.colSpan = columns;
+  cell.textContent = message;
+  row.append(cell);
+  target.append(row);
+}
+
+function renderAdminPlans(plans) {
+  const form = $("#admin-plans-form");
+  for (const plan of plans) {
+    const prefix = plan.planKey;
+    form.elements[`${prefix}Price`].value = plan.amountMinor == null ? "" : (plan.amountMinor / 100).toFixed(2);
+    form.elements[`${prefix}Description`].value = plan.description;
+    form.elements[`${prefix}Enabled`].checked = plan.enabled;
+    form.elements[`${prefix}Features`].value = plan.features.join("\n");
+  }
+}
+
+function renderAdminCustomers(customers) {
+  const target = $("#admin-customers-body");
+  target.replaceChildren();
+  if (!customers.length) return adminEmptyRow(target, "No customers found.", 6);
+  for (const customer of customers) {
+    const row = document.createElement("tr");
+    adminCell(row, customer.username);
+    adminCell(row, customer.email);
+    adminCell(row, customer.status);
+    adminCell(row, customer.subscriptionStatus
+      ? `${customer.planKey ?? "Plan"} · ${customer.subscriptionStatus}`
+      : "No subscription");
+    adminCell(row, adminDate(customer.periodEnd));
+    const action = adminCell(row, "");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button button-quiet";
+    button.dataset.customerId = customer.id;
+    button.dataset.customerStatus = customer.status === "active" ? "suspended" : "active";
+    button.textContent = customer.status === "active" ? "Suspend" : "Reactivate";
+    action.append(button);
+    target.append(row);
+  }
+}
+
+function renderAdminSubscriptions(subscriptions) {
+  const target = $("#admin-subscriptions-body");
+  target.replaceChildren();
+  if (!subscriptions.length) return adminEmptyRow(target, "No subscription records.", 5);
+  for (const subscription of subscriptions) {
+    const row = document.createElement("tr");
+    adminCell(row, subscription.email ?? subscription.username ?? "Pending activation");
+    adminCell(row, subscription.planKey);
+    adminCell(row, subscription.status);
+    adminCell(row, adminDate(subscription.periodEnd));
+    adminCell(row, adminDate(subscription.createdAt));
+    target.append(row);
+  }
+}
+
+function renderAdminPayments(payments) {
+  const target = $("#admin-payments-body");
+  target.replaceChildren();
+  if (!payments.length) return adminEmptyRow(target, "No payment records.", 6);
+  for (const payment of payments) {
+    const row = document.createElement("tr");
+    adminCell(row, payment.email);
+    adminCell(row, payment.reference);
+    adminCell(row, payment.planKey);
+    adminCell(row, new Intl.NumberFormat("en-ZA", { style: "currency", currency: payment.currency })
+      .format(payment.amountMinor / 100));
+    adminCell(row, payment.status);
+    adminCell(row, adminDate(payment.createdAt));
+    target.append(row);
+  }
+}
+
+function renderAdminWebhooks(events) {
+  const target = $("#admin-webhooks-body");
+  target.replaceChildren();
+  if (!events.length) return adminEmptyRow(target, "No webhook events.", 4);
+  for (const event of events) {
+    const row = document.createElement("tr");
+    adminCell(row, event.eventType);
+    adminCell(row, event.reference);
+    adminCell(row, event.result);
+    adminCell(row, adminDate(event.createdAt));
+    target.append(row);
+  }
+}
+
+function renderAdminAudit(events) {
+  const target = $("#admin-audit-body");
+  target.replaceChildren();
+  if (!events.length) return adminEmptyRow(target, "No administrator actions recorded.", 4);
+  for (const event of events) {
+    const row = document.createElement("tr");
+    adminCell(row, adminDate(event.createdAt));
+    adminCell(row, event.actor);
+    adminCell(row, event.action);
+    adminCell(row, event.subjectId ?? "—");
+    target.append(row);
+  }
+}
+
+async function loadAdminCustomers() {
+  const form = $("#admin-customer-search-form");
+  const values = new FormData(form);
+  const params = new URLSearchParams();
+  if (values.get("q")) params.set("q", values.get("q").trim());
+  if (values.get("status")) params.set("status", values.get("status"));
+  const customers = await api(`/admin/customers?${params}`);
+  renderAdminCustomers(customers);
+}
+
+async function loadAdminData() {
+  if (state.user?.role !== "admin") return false;
+  try {
+    const [summary, plans, settings, customers, subscriptions, payments, webhooks, audit] = await Promise.all([
+      api("/admin/summary"),
+      api("/admin/plans"),
+      api("/admin/site-settings"),
+      api("/admin/customers"),
+      api("/admin/subscriptions"),
+      api("/admin/payments"),
+      api("/admin/webhooks"),
+      api("/admin/audit"),
+    ]);
+    $("#admin-customer-count").textContent = summary.customers;
+    $("#admin-suspended-count").textContent = summary.suspended_customers;
+    $("#admin-active-count").textContent = summary.active_subscriptions;
+    $("#admin-pending-count").textContent = summary.pending_payments;
+    $("#admin-expired-count").textContent = summary.expired_subscriptions;
+    $("#admin-cancelled-count").textContent = summary.cancelled_subscriptions;
+    $("#admin-webhook-failures").textContent = summary.failed_webhooks;
+    renderAdminPlans(plans);
+    $("#admin-site-form").elements.businessName.value = settings.business_name ?? "";
+    $("#admin-site-form").elements.supportContact.value = settings.support_contact ?? "";
+    renderAdminCustomers(customers);
+    renderAdminSubscriptions(subscriptions);
+    renderAdminPayments(payments);
+    renderAdminWebhooks(webhooks);
+    renderAdminAudit(audit);
+    $("#admin-message").classList.add("hidden");
+    return true;
+  } catch (cause) {
+    showAdminMessage(`Could not load administration data: ${cause.message}`, "error");
+    return false;
+  }
+}
+
+async function saveAdminPlans(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  for (const planKey of ["monthly", "annual"]) {
+    const price = form.elements[`${planKey}Price`].value.trim();
+    const amountMinor = price ? Math.round(Number(price) * 100) : null;
+    const description = form.elements[`${planKey}Description`].value;
+    const enabled = form.elements[`${planKey}Enabled`].checked;
+    const features = form.elements[`${planKey}Features`].value.split("\n").map((item) => item.trim()).filter(Boolean);
+    try {
+      await api("/admin/plans", {
+        method: "PUT",
+        body: JSON.stringify({ planKey, amountMinor, description, enabled, features }),
+      });
+    } catch (cause) {
+      showAdminMessage(`Could not save the ${planKey} plan: ${cause.message}`, "error");
+      return;
+    }
+  }
+  if (!await loadAdminData()) return;
+  showAdminMessage("Plan details saved. Checkout remains disabled.");
+}
+
+async function saveAdminSiteSettings(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  try {
+    await api("/admin/site-settings", {
+      method: "PUT",
+      body: JSON.stringify({
+        businessName: form.elements.businessName.value,
+        supportContact: form.elements.supportContact.value,
+      }),
+    });
+    if (!await loadAdminData()) return;
+    showAdminMessage("Public business and support details saved.");
+  } catch (cause) {
+    showAdminMessage(`Could not save public details: ${cause.message}`, "error");
+  }
 }
 
 async function submitLogin(event) {
@@ -1260,14 +1531,13 @@ async function submitLogin(event) {
   }
 }
 
-async function submitRegistration(event) {
+async function submitInitialAdmin(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const body = Object.fromEntries(new FormData(form).entries());
   try {
-    const result = await api("/auth/register", { method: "POST", body: JSON.stringify(body) });
+    const result = await api("/auth/setup", { method: "POST", body: JSON.stringify(body) });
     form.reset();
-    showAuthMessage("Your private account is ready.", "success");
     showApplication(result.user);
   } catch (cause) {
     showAuthMessage(cause.message);
@@ -1283,7 +1553,8 @@ async function logout() {
   state.user = null;
   state.market = null;
   state.analysis = null;
-  showAuth();
+  history.replaceState(null, "", location.pathname);
+  showLanding();
 }
 
 async function initialize() {
@@ -1292,7 +1563,9 @@ async function initialize() {
   displaySession();
   setInterval(displaySession, 30_000);
   window.addEventListener("resize", () => requestAnimationFrame(drawCharts));
-  window.addEventListener("hashchange", () => navigate(location.hash.slice(1)));
+  window.addEventListener("hashchange", () => {
+    if (state.user) navigate(location.hash.slice(1));
+  });
   $$(".nav-link[data-page], [data-page]:not(.nav-link)").forEach((button) =>
     button.addEventListener("click", () => navigate(button.dataset.page))
   );
@@ -1301,10 +1574,36 @@ async function initialize() {
     $$(".timeframe").forEach((item) => item.classList.toggle("active", item === button));
     drawCharts();
   }));
-  $("#login-tab").addEventListener("click", () => showLoginForm(false));
-  $("#register-tab").addEventListener("click", () => showLoginForm(true));
+  $("#public-login-button").addEventListener("click", () => showAuth());
+  $("#back-to-public-site").addEventListener("click", showLanding);
   $("#login-form").addEventListener("submit", submitLogin);
-  $("#register-form").addEventListener("submit", submitRegistration);
+  $("#initial-admin-form").addEventListener("submit", submitInitialAdmin);
+  $("#admin-plans-form").addEventListener("submit", saveAdminPlans);
+  $("#admin-site-form").addEventListener("submit", saveAdminSiteSettings);
+  $("#admin-customer-search-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    loadAdminCustomers().catch((cause) => showAdminMessage(`Customer search failed: ${cause.message}`, "error"));
+  });
+  $("#admin-refresh").addEventListener("click", loadAdminData);
+  $("#admin-customers-body").addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-customer-id]");
+    if (!button) return;
+    button.disabled = true;
+    try {
+      await api(`/admin/customers/${button.dataset.customerId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: button.dataset.customerStatus }),
+      });
+      if (!await loadAdminData()) {
+        button.disabled = false;
+        return;
+      }
+      showAdminMessage("Customer status updated.");
+    } catch (cause) {
+      showAdminMessage(`Could not update customer: ${cause.message}`, "error");
+      button.disabled = false;
+    }
+  });
   $("#refresh-button").addEventListener("click", refreshAll);
   setInterval(() => {
     if (state.user) refreshAll({ includeMarket: !state.streamConnected });
@@ -1328,8 +1627,8 @@ async function initialize() {
     const result = await api("/auth/me");
     showApplication(result.user);
   } catch (cause) {
-    showAuth();
-    if (cause.status !== 401) showAuthMessage(cause.message);
+    if (cause.status === 401) showLanding();
+    else showAuth(cause.message);
   }
 }
 

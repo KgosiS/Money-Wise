@@ -58,13 +58,21 @@ test("public branding assets are passed through to the Cloudflare asset binding"
   }
 });
 
-test("account setup rejects requests without a same-origin browser request", async () => {
+test("customer registration remains disabled even without a same-origin browser request", async () => {
   const response = await worker.fetch(new Request("https://pipwise.example/api/auth/register", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({}),
   }), env);
-  assert.equal(response.status, 403);
+  assert.equal(response.status, 410);
+});
+
+test("initial setup status exposes only whether an operator account is needed", async () => {
+  const response = await worker.fetch(new Request("https://pipwise.example/api/auth/setup-status"), {
+    DB: { prepare: () => ({ first: async () => null }) },
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { setupAvailable: true });
 });
 
 test("malformed login payloads are rejected before database access", async () => {
@@ -125,7 +133,9 @@ test("market endpoint persists provider closed bars and excludes forming bars fr
           params = values;
           return {
             async first() {
-              if (sql.includes("sessions JOIN users")) return { id: 1, username: "private" };
+              if (sql.includes("FROM sessions") && sql.includes("JOIN users")) {
+                return { id: 1, username: "private", role: "admin", status: "active" };
+              }
               if (sql.startsWith("SELECT payload_json")) return cache.get(params[0]) ?? null;
               return null;
             },

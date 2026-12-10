@@ -40,22 +40,154 @@
   <script type="module" src="script.js"></script>
 </head>
 <body>
-  <section id="auth-screen" class="auth-screen">
+  <main id="public-site" class="public-site">
+    <header class="public-header">
+      <a class="brand public-brand" href="#home" aria-label="PIPWISE home">
+        <span class="brand-mark">P</span>
+        <span>PIPWISE <small>PRIVATE MARKET RESEARCH</small></span>
+      </a>
+      <nav class="public-nav" aria-label="Public navigation">
+        <a href="#features">Features</a>
+        <a href="#plans">Plans</a>
+        <a href="#faq">FAQ</a>
+        <button id="public-login-button" class="button button-secondary" type="button">Sign in</button>
+      </nav>
+    </header>
+
+    <section class="public-hero" id="home">
+      <div class="public-hero-copy">
+        <p class="eyebrow">GBP/USD · SOUTH AFRICA · SAST</p>
+        <h1>Research the market.<br><span>Respect your risk.</span></h1>
+        <p>A private research workspace for market charts, technical analysis, position sizing and disciplined trade journaling.</p>
+        <div class="public-actions">
+          <a class="button button-primary" href="#plans">Get Access</a>
+          <a class="public-text-link" href="#features">Explore the platform <span aria-hidden="true">→</span></a>
+        </div>
+        <p class="public-status" id="public-status" role="status">Subscriptions are not open yet. Prices and payment eligibility are being configured.</p>
+      </div>
+      <div class="public-preview" aria-label="Example of the PIPWISE dashboard layout">
+        <div class="public-preview-top">
+          <span><i class="preview-dot"></i> PRIVATE RESEARCH WORKSPACE</span>
+          <span>GBP/USD</span>
+        </div>
+        <div class="preview-panel">
+          <div class="preview-label">MARKET OVERVIEW <span>INDICATIVE DATA</span></div>
+          <div class="preview-placeholder">Market data appears after an authenticated provider response.</div>
+          <div class="preview-chart" aria-hidden="true">
+            <svg viewBox="0 0 520 126" role="presentation">
+              <path class="preview-grid-line" d="M0 30H520M0 63H520M0 96H520M65 0V126M130 0V126M195 0V126M260 0V126M325 0V126M390 0V126M455 0V126"/>
+              <path class="preview-chart-line" d="m8 98 57-18 50 9 59-33 53 20 57-35 57 11 57-26 57 14 57-24"/>
+            </svg>
+          </div>
+          <div class="preview-footer"><span>15-MINUTE CHART</span><span>NO PUBLIC ACCOUNT DATA</span></div>
+        </div>
+        <div class="preview-note">Illustrative interface preview · no live prices or customer information</div>
+      </div>
+    </section>
+
+    <section class="public-section" id="features">
+      <div class="public-section-heading">
+        <p class="eyebrow">A PRIVATE TOOLKIT</p>
+        <h2>Structure for deliberate research.</h2>
+        <p>One workspace for reviewing GBP/USD conditions, planning risk and learning from your own records.</p>
+      </div>
+      <div class="public-feature-grid">
+        <article class="public-feature"><span class="feature-index">01</span><h3>Market context</h3><p>Indicative GBP/USD quotes and validated multi-timeframe charts, with the data source and its limitations clearly identified.</p></article>
+        <article class="public-feature"><span class="feature-index">02</span><h3>Technical research</h3><p>Review indicator readings and historical reports without treating past conditions as current recommendations.</p></article>
+        <article class="public-feature"><span class="feature-index">03</span><h3>Risk planning</h3><p>Estimate position size against your own balance, stop distance and broker assumptions before recording a plan.</p></article>
+        <article class="public-feature"><span class="feature-index">04</span><h3>Personal journal</h3><p>Keep your trade notes, settings and reports in a private account, separated from other customers.</p></article>
+      </div>
+    </section>
+
+    <section class="public-section public-section-alt" id="how-it-works">
+      <div class="public-section-heading">
+        <p class="eyebrow">HOW ACCESS WILL WORK</p>
+        <h2>Paid access, before account activation.</h2>
+        <p>Customer enrollment stays closed until billing and account terms are configured and verified.</p>
+      </div>
+      <div class="public-steps">
+        <article><span>01</span><div><h3>Choose a plan</h3><p>Monthly and annual options are planned. Final ZAR prices have not been set.</p></div></article>
+        <article><span>02</span><div><h3>Pay through verified checkout</h3><p>Checkout remains disabled until South African card billing and provider requirements are confirmed.</p></div></article>
+        <article><span>03</span><div><h3>Activate your account</h3><p>Planned: a verified payment will unlock a single-use account invitation. No free customer signup is offered.</p></div></article>
+      </div>
+    </section>
+
+    <section class="public-section" id="plans">
+      <div class="public-section-heading">
+        <p class="eyebrow">SUBSCRIPTION OPTIONS</p>
+        <h2>Choose your research access.</h2>
+        <p>Both plans are intended to include the standard PIPWISE research toolkit. No price is configured yet.</p>
+      </div>
+      <div class="public-plan-grid">
+        <article class="public-plan">
+          <p class="eyebrow">MONTH TO MONTH</p><h3 id="public-monthly-name">Monthly</h3>
+          <p id="public-monthly-price" class="plan-price">Price to be configured</p>
+          <p id="public-monthly-description" class="plan-description">Monthly access to the standard research features.</p>
+          <ul id="public-monthly-features"><li>GBP/USD research workspace</li><li>Charts, risk tools and personal journal</li></ul>
+          <button class="button button-secondary" type="button" disabled>Checkout unavailable</button>
+        </article>
+        <article class="public-plan public-plan-featured">
+          <p class="eyebrow">12-MONTH ACCESS</p><h3 id="public-annual-name">Annual</h3>
+          <p id="public-annual-price" class="plan-price">Price to be configured</p>
+          <p id="public-annual-description" class="plan-description">Annual access to the standard research features.</p>
+          <ul id="public-annual-features"><li>GBP/USD research workspace</li><li>Charts, risk tools and personal journal</li></ul>
+          <button class="button button-primary" type="button" disabled>Checkout unavailable</button>
+        </article>
+      </div>
+      <p class="public-plan-notice">Payment methods, recurring billing and final prices are not yet enabled. No payment will be requested from this page.</p>
+    </section>
+
+    <section class="public-section public-section-alt" id="security">
+      <div class="public-section-heading">
+        <p class="eyebrow">PRIVACY & DATA</p>
+        <h2>Your research belongs to your account.</h2>
+        <p>Customer records are separated by authenticated user ID. Administrators have distinct, server-enforced privileges. Payment activation will depend on provider-verified events, never a browser redirect.</p>
+      </div>
+      <div class="public-disclaimer">
+        <strong>Research, not execution.</strong>
+        <p>PIPWISE does not place broker orders. BiQuote values are indicative and may be delayed, incomplete or different from broker prices. Market research is educational and is not personalised financial advice or a guarantee of results.</p>
+      </div>
+    </section>
+
+    <section class="public-section" id="faq">
+      <div class="public-section-heading"><p class="eyebrow">QUESTIONS</p><h2>Frequently asked</h2></div>
+      <div class="public-faq">
+        <details><summary>Can I create an account for free?</summary><p>No. There is no public customer registration or free trial. Enrollment is closed until verified paid checkout is configured.</p></details>
+        <details><summary>Which payment methods are planned?</summary><p>Card payments in ZAR are planned. South African merchant eligibility and recurring-payment support are still being verified; checkout is disabled.</p></details>
+        <details><summary>Does PIPWISE place trades or guarantee outcomes?</summary><p>No. It is a research and journaling workspace; it does not connect to a broker for order execution and makes no profit or performance guarantees.</p></details>
+        <details><summary>How do I cancel or request a refund?</summary><p>Cancellation and refund terms are pending configuration and South African legal review. Sales will not open before those terms are published.</p></details>
+      </div>
+    </section>
+
+    <section class="public-section public-section-alt public-legal" id="legal">
+      <div class="public-section-heading"><p class="eyebrow">BEFORE ENROLLMENT</p><h2>Legal information</h2><p>These are publication placeholders, not final legal terms. Enrollment remains disabled until reviewed and completed.</p></div>
+      <div class="public-legal-grid">
+        <article id="legal-terms"><h3>Terms of service</h3><p>Placeholder pending operator identity, subscription cancellation and refund policy, and review by a South African legal professional. Do not rely on this placeholder as a contract.</p></article>
+        <article id="legal-privacy"><h3>Privacy policy</h3><p>Placeholder pending confirmation of the data controller, retention periods, customer rights, contact details and legal review. No payment card data is stored by PIPWISE.</p></article>
+        <article id="legal-contact"><h3>Contact</h3><p id="public-business-name">Operator identity will be published before enrollment opens.</p><p id="public-contact">Business identity and support contact will be published before enrollment opens.</p></article>
+      </div>
+    </section>
+
+    <footer class="public-footer">
+      <a class="brand" href="#home"><span class="brand-mark">P</span><span>PIPWISE <small>PRIVATE MARKET RESEARCH</small></span></a>
+      <nav aria-label="Legal links"><a href="#legal-terms">Terms</a><a href="#legal-privacy">Privacy</a><a href="#legal-contact">Contact</a></nav>
+      <span>GBP/USD research · South Africa · SAST</span>
+    </footer>
+  </main>
+
+  <section id="auth-screen" class="auth-screen hidden">
     <div class="auth-panel">
       <a class="brand brand-auth" href="/" aria-label="PIPWISE home">
         <span class="brand-mark">P</span>
         <span>PIPWISE <small>PRIVATE MARKET RESEARCH</small></span>
       </a>
+      <button id="back-to-public-site" class="public-text-link" type="button">← Back to PIPWISE</button>
       <div class="auth-heading">
         <p class="eyebrow">GBP / USD · SOUTH AFRICA</p>
         <h1>Research first.<br><span>Trade selectively.</span></h1>
-        <p>A private workspace for deliberate intraday analysis and small-account risk control.</p>
+        <p>Sign in to your private research workspace.</p>
       </div>
       <div class="auth-form-wrap">
-        <div class="auth-tabs" role="tablist" aria-label="Account access">
-          <button class="auth-tab active" id="login-tab" type="button" role="tab" aria-selected="true">Sign in</button>
-          <button class="auth-tab" id="register-tab" type="button" role="tab" aria-selected="false">First-time setup</button>
-        </div>
         <form id="login-form" class="auth-form">
           <label for="login-username">Username</label>
           <input id="login-username" name="username" autocomplete="username" required minlength="3" maxlength="64">
@@ -63,18 +195,18 @@
           <input id="login-password" name="password" type="password" autocomplete="current-password" required>
           <button class="button button-primary button-wide" type="submit">Sign in securely</button>
         </form>
-        <form id="register-form" class="auth-form hidden">
-          <p class="form-note">One private account can be created during initial setup. Registration closes automatically afterward.</p>
-          <label for="setup-code">One-time setup code</label>
+        <form id="initial-admin-form" class="auth-form hidden">
+          <p class="muted">No account exists yet. Create the operator account with the private setup secret configured in Cloudflare.</p>
+          <label for="setup-code">Setup secret</label>
           <input id="setup-code" name="setupCode" type="password" autocomplete="off" required>
-          <label for="register-username">Username</label>
-          <input id="register-username" name="username" autocomplete="username" required minlength="3" maxlength="64" pattern="[A-Za-z0-9._-]{3,64}">
-          <label for="register-password">Password <span>12 characters minimum</span></label>
-          <input id="register-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128">
-          <button class="button button-primary button-wide" type="submit">Create private account</button>
+          <label for="setup-username">Administrator username</label>
+          <input id="setup-username" name="username" autocomplete="username" required minlength="3" maxlength="64">
+          <label for="setup-password">Administrator password</label>
+          <input id="setup-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128">
+          <button class="button button-primary button-wide" type="submit">Create operator account</button>
         </form>
         <p id="auth-message" class="notice hidden" role="status"></p>
-        <p class="auth-footnote">Private by default. No broker connection, auto-trading or public signup.</p>
+        <p id="auth-footnote" class="auth-footnote">Customer account activation is unavailable until paid checkout is verified and enabled.</p>
       </div>
       <p class="auth-disclaimer">Educational research only. Currency markets involve substantial risk; no signal is a promise of profit.</p>
     </div>
@@ -103,6 +235,7 @@
         <button class="nav-link" data-page="history"><span class="nav-icon">06</span>Report history</button>
       </nav>
       <div class="sidebar-bottom">
+        <button class="nav-link admin-only hidden" data-page="admin"><span class="nav-icon">AD</span>Administration</button>
         <button class="nav-link" data-page="settings"><span class="nav-icon">07</span>Settings</button>
         <div class="account-mini">
           <span class="account-avatar">P</span>
@@ -282,6 +415,72 @@
             <div class="setup-steps"><strong>Private account recovery</strong><p>Password recovery uses the administrator-only reset endpoint because no email-delivery service is configured. Keep the Worker setup secret private; follow the README's reset command from your own machine.</p></div>
           </section>
           <div id="settings-message" class="notice hidden" role="status"></div>
+        </section>
+
+        <section class="page" id="page-admin" aria-labelledby="admin-title">
+          <div class="page-heading"><div><p class="eyebrow">OPERATOR ONLY</p><h1 id="admin-title">Administration</h1><p class="subheading">Customer, subscription, plan and payment operations. Checkout and customer activation remain disabled.</p></div><button id="admin-refresh" class="button button-secondary" type="button">Refresh</button></div>
+          <div id="admin-message" class="notice hidden" role="status"></div>
+          <div class="admin-stats-grid">
+            <article class="panel admin-stat"><span>Customers</span><strong id="admin-customer-count">—</strong></article>
+            <article class="panel admin-stat"><span>Suspended</span><strong id="admin-suspended-count">—</strong></article>
+            <article class="panel admin-stat"><span>Active subscriptions</span><strong id="admin-active-count">—</strong></article>
+            <article class="panel admin-stat"><span>Pending payments</span><strong id="admin-pending-count">—</strong></article>
+            <article class="panel admin-stat"><span>Expired</span><strong id="admin-expired-count">—</strong></article>
+            <article class="panel admin-stat"><span>Cancelled</span><strong id="admin-cancelled-count">—</strong></article>
+            <article class="panel admin-stat"><span>Failed webhook events</span><strong id="admin-webhook-failures">—</strong></article>
+          </div>
+
+          <form id="admin-plans-form" class="panel admin-panel">
+            <div class="section-heading"><div><p class="eyebrow">PRICING · ZAR</p><h2>Subscription plans</h2></div><button class="button button-primary" type="submit">Save plans</button></div>
+            <p class="admin-warning">Prices are unset. Checkout is hard-disabled and no payment or customer activation can be initiated from this dashboard.</p>
+            <div class="admin-plan-grid">
+              <fieldset class="admin-plan">
+                <legend>Monthly</legend>
+                <label>Price (ZAR)<input name="monthlyPrice" type="number" min="0.01" step="0.01" placeholder="Not configured"></label>
+                <label>Plan description<input name="monthlyDescription" maxlength="240" required></label>
+                <label class="admin-checkbox"><input name="monthlyEnabled" type="checkbox">Plan configured</label>
+                <label>Included features<textarea name="monthlyFeatures" rows="4" maxlength="2400" placeholder="One feature per line"></textarea></label>
+              </fieldset>
+              <fieldset class="admin-plan">
+                <legend>Annual</legend>
+                <label>Price (ZAR)<input name="annualPrice" type="number" min="0.01" step="0.01" placeholder="Not configured"></label>
+                <label>Plan description<input name="annualDescription" maxlength="240" required></label>
+                <label class="admin-checkbox"><input name="annualEnabled" type="checkbox">Plan configured</label>
+                <label>Included features<textarea name="annualFeatures" rows="4" maxlength="2400" placeholder="One feature per line"></textarea></label>
+              </fieldset>
+            </div>
+          </form>
+
+          <form id="admin-site-form" class="panel admin-panel">
+            <div class="section-heading"><div><p class="eyebrow">PUBLIC DETAILS</p><h2>Business and support contact</h2></div><button class="button button-secondary" type="submit">Save details</button></div>
+            <p class="muted">Publish only verified business details. Terms, privacy and cancellation language still require South African legal review.</p>
+            <div class="field-grid admin-site-fields">
+              <label>Public business name<input name="businessName" maxlength="120"></label>
+              <label>Support email or HTTPS URL<input name="supportContact" maxlength="200" type="text"></label>
+            </div>
+          </form>
+
+          <section class="panel admin-panel">
+            <div class="section-heading"><div><p class="eyebrow">ACCOUNT CONTROL</p><h2>Customers</h2></div></div>
+            <form id="admin-customer-search-form" class="admin-search">
+              <label>Search username or email<input name="q" type="search" maxlength="100"></label>
+              <label>Status<select name="status"><option value="">All statuses</option><option value="active">Active</option><option value="suspended">Suspended</option></select></label>
+              <button class="button button-secondary" type="submit">Search</button>
+            </form>
+            <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Username</th><th>Email</th><th>Account</th><th>Subscription</th><th>Period end</th><th>Action</th></tr></thead><tbody id="admin-customers-body"><tr><td colspan="6">No customer records loaded.</td></tr></tbody></table></div>
+          </section>
+
+          <section class="panel admin-panel">
+            <div class="section-heading"><div><p class="eyebrow">BILLING HISTORY</p><h2>Subscriptions and payments</h2></div></div>
+            <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Customer</th><th>Plan</th><th>Status</th><th>Period ends</th><th>Created</th></tr></thead><tbody id="admin-subscriptions-body"><tr><td colspan="5">No subscription records loaded.</td></tr></tbody></table></div>
+            <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Customer</th><th>Reference</th><th>Plan</th><th>Amount</th><th>Status</th><th>Created</th></tr></thead><tbody id="admin-payments-body"><tr><td colspan="6">No payment records loaded.</td></tr></tbody></table></div>
+          </section>
+
+          <section class="panel admin-panel">
+            <div class="section-heading"><div><p class="eyebrow">OPERATIONS</p><h2>Webhook events and administrator audit</h2></div></div>
+            <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Event</th><th>Reference</th><th>Status</th><th>Received</th></tr></thead><tbody id="admin-webhooks-body"><tr><td colspan="4">No webhook events loaded.</td></tr></tbody></table></div>
+            <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Record</th></tr></thead><tbody id="admin-audit-body"><tr><td colspan="4">No audit records loaded.</td></tr></tbody></table></div>
+          </section>
         </section>
       </div>
       <footer class="app-footer"><span>PIPWISE <span class="footer-dot">·</span> Educational research only</span><span>All times shown in SAST where indicated <span class="footer-dot">·</span> No trade execution</span></footer>
