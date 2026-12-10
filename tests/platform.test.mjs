@@ -191,6 +191,13 @@ test("platform authorization enforces subscriptions, roles and per-user settings
     assert.equal(plans.find((plan) => plan.planKey === "monthly").amountMinor, 14900);
     assert.equal(plans.find((plan) => plan.planKey === "annual").amountMinor, 149000);
     assert.ok(plans.every((plan) => plan.enabled && !plan.checkoutEnabled));
+    const registrationResponse = await worker.fetch(new Request("https://pipwise.example/api/auth/register", {
+      method: "POST",
+      headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+      body: JSON.stringify({ email: "new@example.test", password: "Unused-Local-Test-123" }),
+    }), env);
+    assert.equal(registrationResponse.status, 410);
+    assert.deepEqual(await (await fetch("/auth/setup-status")).json(), { setupAvailable: false });
 
     const createPlanResponse = await worker.fetch(new Request("https://pipwise.example/api/admin/plans", {
       method: "POST",

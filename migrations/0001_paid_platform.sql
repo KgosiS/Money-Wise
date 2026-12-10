@@ -10,17 +10,47 @@ SELECT CASE WHEN
   (SELECT COUNT(*) FROM pragma_table_info('users')
     WHERE name IN ('email', 'role', 'status', 'terms_version', 'terms_accepted_at',
       'risk_disclosure_version', 'risk_disclosure_accepted_at')) = 0
+  AND (SELECT COUNT(*) FROM pragma_table_info('users')
+    WHERE name = 'id' AND upper(type) = 'INTEGER' AND pk = 1) = 1
+  AND (SELECT COUNT(*) FROM users) = 1
   AND (SELECT COUNT(*) FROM users WHERE username = 'kgosi_fx') = 1
-  AND (SELECT COUNT(*) FROM sqlite_master
-    WHERE type = 'table' AND name IN (
+  AND (SELECT COUNT(*) FROM sqlite_schema
+    WHERE type = 'index'
+      AND name = 'idx_only_one_private_user'
+      AND tbl_name = 'users'
+      AND sql = 'CREATE UNIQUE INDEX idx_only_one_private_user ON users ((1))') = 1
+  AND (SELECT COUNT(*) FROM pragma_index_list('users')
+    WHERE name = 'idx_only_one_private_user' AND "unique" = 1 AND partial = 0) = 1
+  AND NOT EXISTS (SELECT 1 FROM sqlite_schema
+    WHERE name IN (
       'plans', 'plan_price_history', 'subscriptions', 'payment_records',
       'activation_invitations', 'webhook_events', 'admin_audit_log',
       'site_settings', 'customer_notifications'
-    )) = 0
+    )
+      AND type IN ('table', 'view', 'index', 'trigger'))
+  AND NOT EXISTS (SELECT 1 FROM sqlite_schema
+    WHERE name IN (
+      'idx_users_email_unique',
+      'idx_subscriptions_user_status',
+      'idx_subscriptions_status_end',
+      'idx_payment_records_subscription_period',
+      'idx_webhook_events_result_created',
+      'idx_admin_audit_log_created',
+      'idx_customer_notifications_user_created',
+      'payment_records_revoke_subscription_after_update',
+      'payment_records_revoke_subscription_after_delete',
+      'subscriptions_active_requires_verified_payment_insert',
+      'subscriptions_active_requires_verified_payment_update',
+      'activation_invitation_requires_verified_payment',
+      'activation_invitations_revoke_after_payment_update'
+    )
+      AND type IN ('table', 'view', 'index', 'trigger'))
 THEN 1 ELSE 0 END;
 
 DROP TABLE _pipwise_paid_platform_precondition;
 
+-- Replace schema.sql's unique constant-expression index, which limits users to one row.
+-- The precondition verifies its exact definition before this SaaS schema removes that limit.
 DROP INDEX IF EXISTS idx_only_one_private_user;
 
 ALTER TABLE users ADD COLUMN email TEXT;
@@ -143,6 +173,9 @@ CREATE TABLE payment_records (
     AND verified_at IS NOT NULL
   )),
   CHECK (refund_amount_minor IS NULL OR refund_amount_minor <= amount_minor),
+  CHECK (status != 'successful' OR (
+    refund_amount_minor IS NULL AND refunded_at IS NULL
+  )),
   CHECK (status != 'partially_refunded' OR (
     refund_amount_minor IS NOT NULL AND refund_amount_minor > 0
     AND refund_amount_minor < amount_minor AND refunded_at IS NOT NULL
@@ -170,6 +203,7 @@ BEGIN
         AND p.currency = subscriptions.accepted_currency
         AND p.period_start = subscriptions.current_period_start
         AND p.period_end = subscriptions.current_period_end
+        AND p.user_id = subscriptions.user_id
         AND p.status IN ('successful', 'partially_refunded')
         AND p.verified_at IS NOT NULL
     );
@@ -190,6 +224,7 @@ BEGIN
         AND p.currency = subscriptions.accepted_currency
         AND p.period_start = subscriptions.current_period_start
         AND p.period_end = subscriptions.current_period_end
+        AND p.user_id = subscriptions.user_id
         AND p.status IN ('successful', 'partially_refunded')
         AND p.verified_at IS NOT NULL
     );
@@ -208,6 +243,7 @@ BEGIN
       AND p.currency = NEW.accepted_currency
       AND p.period_start = NEW.current_period_start
       AND p.period_end = NEW.current_period_end
+      AND p.user_id = NEW.user_id
       AND p.status IN ('successful', 'partially_refunded')
       AND p.verified_at IS NOT NULL
   );
@@ -226,6 +262,7 @@ BEGIN
       AND p.currency = NEW.accepted_currency
       AND p.period_start = NEW.current_period_start
       AND p.period_end = NEW.current_period_end
+      AND p.user_id = NEW.user_id
       AND p.status IN ('successful', 'partially_refunded')
       AND p.verified_at IS NOT NULL
   );
@@ -235,7 +272,7 @@ CREATE TABLE activation_invitations (
   id TEXT PRIMARY KEY,
   token_hash TEXT NOT NULL UNIQUE,
   customer_email TEXT NOT NULL,
-  payment_reference TEXT NOT NULL UNIQUE REFERENCES payment_records(provider_reference),
+  payment_reference TEXT NOT NULL UNIQUE REFERENCES payment_records(provider_reference) ON DELETE CASCADE,
   subscription_id TEXT NOT NULL REFERENCES subscriptions(id),
   expires_at INTEGER NOT NULL,
   consumed_at INTEGER,
@@ -248,11 +285,42 @@ BEGIN
   SELECT RAISE(ABORT, 'activation invitation requires a matching verified payment')
   WHERE NOT EXISTS (
     SELECT 1 FROM payment_records p
+    JOIN subscriptions s ON s.id = NEW.subscription_id
     WHERE p.provider_reference = NEW.payment_reference
-      AND p.subscription_id = NEW.subscription_id
+      AND p.subscription_id = s.id
+      AND p.plan_key = s.plan_key
+      AND p.amount_minor = s.accepted_amount_minor
+      AND p.currency = s.accepted_currency
+      AND p.period_start = s.current_period_start
+      AND p.period_end = s.current_period_end
+      AND p.user_id IS s.user_id
+      AND lower(p.customer_email) = lower(NEW.customer_email)
       AND p.status IN ('successful', 'partially_refunded')
       AND p.verified_at IS NOT NULL
   );
+END;
+
+CREATE TRIGGER activation_invitations_revoke_after_payment_update
+AFTER UPDATE ON payment_records
+BEGIN
+  DELETE FROM activation_invitations
+  WHERE payment_reference = OLD.provider_reference
+    AND consumed_at IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM payment_records p
+      JOIN subscriptions s ON s.id = activation_invitations.subscription_id
+      WHERE p.provider_reference = activation_invitations.payment_reference
+        AND p.subscription_id = s.id
+        AND p.plan_key = s.plan_key
+        AND p.amount_minor = s.accepted_amount_minor
+        AND p.currency = s.accepted_currency
+        AND p.period_start = s.current_period_start
+        AND p.period_end = s.current_period_end
+        AND p.user_id IS s.user_id
+        AND lower(p.customer_email) = lower(activation_invitations.customer_email)
+        AND p.status IN ('successful', 'partially_refunded')
+        AND p.verified_at IS NOT NULL
+    );
 END;
 
 CREATE TABLE webhook_events (
