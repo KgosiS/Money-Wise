@@ -70,6 +70,7 @@ async function migratedDatabase() {
   db.exec(await readFile(new URL("../migrations/0002_paystack_billing.sql", import.meta.url), "utf8"));
   db.exec(await readFile(new URL("../migrations/0003_subscription_lifecycle.sql", import.meta.url), "utf8"));
   db.exec(await readFile(new URL("../migrations/0004_customer_first_checkout.sql", import.meta.url), "utf8"));
+  db.exec(await readFile(new URL("../migrations/0005_unverified_email_contact.sql", import.meta.url), "utf8"));
   return db;
 }
 
@@ -207,16 +208,129 @@ test("customer registration hashes the password, creates a session, and keeps em
   }), env);
   assert.equal(me.status, 200);
   assert.equal((await me.json()).user.emailVerified, false);
-  assert.equal((await registerRequest()).status, 409);
+  const secondRegistration = await registerRequest();
+  assert.equal(secondRegistration.status, 201);
+  assert.notEqual((await secondRegistration.json()).user.username, user.username);
+
+  const emailLogin = await worker.fetch(new Request("https://pipwise.example/api/auth/login", {
+    method: "POST",
+    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    body: JSON.stringify({ username: "customer@example.test", password: "A-Long-Local-Test-Password-123" }),
+  }), env);
+  assert.equal(emailLogin.status, 401);
 
   const login = await worker.fetch(new Request("https://pipwise.example/api/auth/login", {
     method: "POST",
     headers: { origin: "https://pipwise.example", "content-type": "application/json" },
-    body: JSON.stringify({ username: "CUSTOMER@example.test", password: "A-Long-Local-Test-Password-123" }),
+    body: JSON.stringify({ username: user.username.toUpperCase(), password: "A-Long-Local-Test-Password-123" }),
   }), env);
   assert.equal(login.status, 200);
   assert.equal((await login.json()).user.emailVerified, false);
   assert.match(login.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=Strict/);
+});
+
+test("login rate limits follow the account across IPs while valid credentials remain usable", async (t) => {
+  const db = await migratedDatabase();
+  t.after(() => db.close());
+  const env = { DB: createD1(db) };
+  const registration = await worker.fetch(new Request("https://pipwise.example/api/auth/register", {
+    method: "POST",
+    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    body: JSON.stringify({
+      email: "login-limit@example.test",
+      password: "A-Long-Local-Test-Password-123",
+    }),
+  }), env);
+  const { user } = await registration.json();
+  const login = (identifier, password, ip) => worker.fetch(new Request("https://pipwise.example/api/auth/login", {
+    method: "POST",
+    headers: {
+      origin: "https://pipwise.example",
+      "content-type": "application/json",
+      "cf-connecting-ip": ip,
+    },
+    body: JSON.stringify({ username: identifier, password }),
+  }), env);
+
+  for (let attempt = 1; attempt <= 6; attempt += 1) {
+    assert.equal((await login(user.username, "Wrong-Local-Password-123", `198.51.100.${attempt}`)).status, 401);
+  }
+  assert.equal((await login(user.username, "Wrong-Local-Password-123", "198.51.100.20")).status, 429);
+  assert.equal((await login(user.username, "A-Long-Local-Test-Password-123", "198.51.100.21")).status, 200);
+});
+
+test("login rate limits apply across varying identifiers from one IP", async (t) => {
+  const db = await migratedDatabase();
+  t.after(() => db.close());
+  const env = { DB: createD1(db) };
+  const login = (identifier) => worker.fetch(new Request("https://pipwise.example/api/auth/login", {
+    method: "POST",
+    headers: {
+      origin: "https://pipwise.example",
+      "content-type": "application/json",
+      "cf-connecting-ip": "203.0.113.50",
+    },
+    body: JSON.stringify({ username: identifier, password: "Wrong-Local-Password-123" }),
+  }), env);
+
+  for (let attempt = 1; attempt <= 6; attempt += 1) {
+    assert.equal((await login(`guess-${attempt}`)).status, 401);
+  }
+  assert.equal((await login("another-guess")).status, 429);
+});
+
+test("authenticated customers cannot write shared market candle history", async (t) => {
+  const db = await migratedDatabase();
+  t.after(() => db.close());
+  const { userId } = await addActiveCustomerSubscription(db);
+  const token = randomBytes(32).toString("base64url");
+  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
+    .run(createHash("sha256").update(token).digest("base64"), userId, Date.now() + 60_000);
+  const response = await worker.fetch(new Request("https://pipwise.example/api/market/candles", {
+    method: "POST",
+    headers: {
+      origin: "https://pipwise.example",
+      cookie: `pipwise_session=${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      symbol: "GBPUSD",
+      interval: "15m",
+      candle: {
+        datetime: "2026-12-11T12:00:00Z",
+        open: 1.25,
+        high: 1.26,
+        low: 1.24,
+        close: 1.255,
+      },
+    }),
+  }), { DB: createD1(db) });
+
+  assert.equal(response.status, 404);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM market_candles").get().count, 0);
+});
+
+test("multiple accounts may use an unverified billing email without changing existing records", async () => {
+  const db = await migratedDatabase();
+  try {
+    const original = db.prepare(
+      "INSERT INTO users (username, email, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id"
+    ).get("existing-email-owner", "shared@example.test", "existing-hash", "existing-salt", "2026-01-01");
+    const migrationData = { ...db.prepare("SELECT * FROM users WHERE id = ?").get(original.id) };
+
+    db.prepare(
+      "INSERT INTO users (username, email, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?, ?)"
+    ).run("second-email-contact", "shared@example.test", "another-hash", "another-salt", "2026-12-11");
+
+    assert.deepEqual({ ...db.prepare("SELECT * FROM users WHERE id = ?").get(original.id) }, migrationData);
+    assert.equal(
+      db.prepare("SELECT COUNT(*) AS count FROM users WHERE lower(email) = lower(?)").get("shared@example.test").count,
+      2,
+    );
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sqlite_schema WHERE name = 'idx_users_email_unique'").get().count, 0);
+  } finally {
+    db.close();
+  }
 });
 
 test("operator-assisted password recovery stores a new hash and revokes existing sessions", async (t) => {
@@ -257,7 +371,7 @@ test("operator-assisted password recovery stores a new hash and revokes existing
     method: "POST",
     headers: { origin: "https://pipwise.example", "content-type": "application/json" },
     body: JSON.stringify({
-      username: "recovery@example.test",
+      username: registered.username,
       password: "A-Different-Local-Test-Password-456",
     }),
   }), env);

@@ -81,6 +81,7 @@ test("platform authorization enforces subscriptions, roles and per-user settings
     db.exec(await readFile(new URL("../migrations/0002_paystack_billing.sql", import.meta.url), "utf8"));
     db.exec(await readFile(new URL("../migrations/0003_subscription_lifecycle.sql", import.meta.url), "utf8"));
     db.exec(await readFile(new URL("../migrations/0004_customer_first_checkout.sql", import.meta.url), "utf8"));
+    db.exec(await readFile(new URL("../migrations/0005_unverified_email_contact.sql", import.meta.url), "utf8"));
 
     const insertCustomer = db.prepare(
       "INSERT INTO users (username, email, password_hash, password_salt, status, created_at) VALUES (?, ?, 'hash', 'salt', ?, ?)"

@@ -42,7 +42,7 @@ const state = {
   selectedPlanKey: null,
   checkoutCustomerReady: false,
   checkoutCustomerId: null,
-  checkoutLoginMode: false,
+  checkoutCustomerUsername: null,
 };
 let toastTimer;
 let marketRefreshPromise;
@@ -95,7 +95,7 @@ function showAuth(message = "") {
     $("#initial-admin-form").classList.toggle("hidden", !setupAvailable);
     $("#auth-footnote").textContent = setupAvailable
       ? "This one-time setup creates only the operator account. Customers register from the public pricing page."
-      : "Customer accounts can be created before checkout. Email is not verified; forgotten passwords require operator assistance.";
+      : "Customers sign in with their unique username. Email is an unverified billing contact; forgotten passwords require operator assistance.";
   }).catch((cause) => showAuthMessage(cause.message));
 }
 
@@ -546,7 +546,7 @@ async function connectMarketStream(generation) {
         }
         if (packet.type === 1 && Array.isArray(packet.arguments)) {
           if (packet.target === "ReceiveTick") updateMarketTick(packet.arguments[0]);
-          if (packet.target === "ReceiveCandle") persistStreamCandle(packet.arguments[0]);
+          if (packet.target === "ReceiveCandle") refreshMarketData();
         } else if (packet.type === 7) {
           socket.close();
           return;
@@ -616,20 +616,6 @@ function updateMarketTick(tick) {
       quoteRenderTimer = null;
       if (state.user && state.market) renderMarket();
     }, 250);
-  }
-}
-
-async function persistStreamCandle(candle) {
-  if (!state.user || String(candle?.symbol ?? "").toUpperCase() !== "GBPUSD") return;
-  try {
-    await api("/market/candles", {
-      method: "POST",
-      body: JSON.stringify({ symbol: "GBPUSD", interval: candle.interval, candle }),
-    });
-    await refreshMarketData();
-  } catch (cause) {
-    if (cause.status === 401) showAuth("Your session has expired. Please sign in again.");
-    else showToast(`A closed provider candle was not saved: ${cause.message}`);
   }
 }
 
@@ -1398,7 +1384,7 @@ function renderPublicPlans(plans) {
       $("#public-checkout-form").classList.remove("hidden");
       $("#public-checkout-submit").disabled = !plan.checkoutEnabled;
       $("#public-checkout-submit").textContent = plan.checkoutEnabled
-        ? state.checkoutLoginMode ? "Sign in and continue to checkout" : `Continue to ${plan.name} checkout`
+        ? `Continue to ${plan.name} checkout`
         : "Checkout unavailable";
       const message = $("#public-checkout-message");
       if (plan.checkoutEnabled) {
@@ -1470,41 +1456,26 @@ async function submitPublicCheckout(event) {
   button.disabled = true;
   try {
     if (!state.checkoutCustomerReady) {
-      let customer;
-      if (state.checkoutLoginMode) {
-        button.textContent = "Signing in…";
-        const login = await api("/auth/login", {
-          method: "POST",
-          body: JSON.stringify({
-            username: form.elements.email.value,
-            password: form.elements.password.value,
-          }),
-        });
-        customer = login.user;
-        if (customer.role !== "customer") {
-          throw new Error("Use a customer account to continue to checkout.");
-        }
-      } else {
-        button.textContent = "Creating account…";
-        const registration = await api("/auth/register", {
-          method: "POST",
-          body: JSON.stringify({
-            email: form.elements.email.value,
-            password: form.elements.password.value,
-          }),
-        });
-        customer = registration.user;
-      }
+      button.textContent = "Creating account…";
+      const registration = await api("/auth/register", {
+        method: "POST",
+        body: JSON.stringify({
+          email: form.elements.email.value,
+          password: form.elements.password.value,
+        }),
+      });
+      const customer = registration.user;
       state.checkoutCustomerReady = true;
       state.checkoutCustomerId = customer.id;
-      state.checkoutLoginMode = false;
+      state.checkoutCustomerUsername = customer.username;
       form.elements.password.value = "";
       form.elements.password.required = false;
       form.elements.password.closest("label").classList.add("hidden");
       form.elements.email.value = customer.email;
       form.elements.email.readOnly = true;
       $("#public-checkout-password-label").textContent = "Password";
-      $("#public-checkout-message").textContent = "Your account is ready. Preparing checkout for this account…";
+      $("#public-checkout-message").textContent =
+        `Your account username is ${customer.username}. Save it for future sign-in. Preparing checkout for this account…`;
       $("#public-checkout-message").className = "notice notice-info";
     } else {
       const { user } = await api("/auth/me");
@@ -1525,7 +1496,7 @@ async function submitPublicCheckout(event) {
   } catch (cause) {
     const message = $("#public-checkout-message");
     message.textContent = state.checkoutCustomerReady
-      ? `Your account is ready, but checkout could not start: ${cause.message} You can retry without registering again.`
+      ? `Your account is ready (username: ${state.checkoutCustomerUsername}), but checkout could not start: ${cause.message} You can retry without registering again.`
       : cause.message;
     message.className = "notice notice-warning";
     button.disabled = !state.publicPlans?.some(
@@ -1533,14 +1504,7 @@ async function submitPublicCheckout(event) {
     );
     button.textContent = state.checkoutCustomerReady
       ? "Retry secure checkout"
-      : state.checkoutLoginMode ? "Sign in and continue to checkout" : "Continue to checkout";
-    if (!state.checkoutCustomerReady && !state.checkoutLoginMode && cause.status === 409) {
-      state.checkoutLoginMode = true;
-      form.elements.password.autocomplete = "current-password";
-      $("#public-checkout-password-label").textContent = "Password";
-      message.textContent = "An account already exists for this email. Enter its password to sign in and continue to checkout.";
-      button.textContent = "Sign in and continue to checkout";
-    }
+      : "Continue to checkout";
   }
 }
 
@@ -2055,7 +2019,7 @@ async function logout() {
   state.user = null;
   state.checkoutCustomerReady = false;
   state.checkoutCustomerId = null;
-  state.checkoutLoginMode = false;
+  state.checkoutCustomerUsername = null;
   state.market = null;
   state.analysis = null;
   history.replaceState(null, "", location.pathname);

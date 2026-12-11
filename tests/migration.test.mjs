@@ -437,3 +437,42 @@ test("customer-first migration adds an unverified-email marker and opens the che
     db.close();
   }
 });
+
+test("unverified-email migration drops only the unique contact-email index", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(await readFile(new URL("../schema.sql", import.meta.url), "utf8"));
+    db.prepare(
+      "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES ('kgosi_fx', 'existing-hash', 'existing-salt', '2026-01-01')"
+    ).run();
+    db.exec(await readFile(new URL("../migrations/0001_paid_platform.sql", import.meta.url), "utf8"));
+    db.exec(await readFile(new URL("../migrations/0002_paystack_billing.sql", import.meta.url), "utf8"));
+    db.exec(await readFile(new URL("../migrations/0003_subscription_lifecycle.sql", import.meta.url), "utf8"));
+    db.exec(await readFile(new URL("../migrations/0004_customer_first_checkout.sql", import.meta.url), "utf8"));
+    db.prepare(
+      "INSERT INTO users (username, email, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?, ?)"
+    ).run("existing-customer", "shared@example.test", "customer-hash", "customer-salt", "2026-01-01");
+
+    db.exec(await readFile(new URL("../migrations/0005_unverified_email_contact.sql", import.meta.url), "utf8"));
+    db.prepare(
+      "INSERT INTO users (username, email, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?, ?)"
+    ).run("another-customer", "shared@example.test", "another-hash", "another-salt", "2026-12-11");
+
+    assert.deepEqual(
+      { ...db.prepare("SELECT username, email, password_hash, password_salt FROM users WHERE username = 'existing-customer'").get() },
+      {
+        username: "existing-customer",
+        email: "shared@example.test",
+        password_hash: "customer-hash",
+        password_salt: "customer-salt",
+      },
+    );
+    assert.equal(
+      db.prepare("SELECT COUNT(*) AS count FROM users WHERE lower(email) = lower(?)").get("shared@example.test").count,
+      2,
+    );
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    db.close();
+  }
+});

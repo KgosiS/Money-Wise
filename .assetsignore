@@ -1,4 +1,5 @@
 worker.mjs
+billing.mjs
 schema.sql
 wrangler.toml
 README.md

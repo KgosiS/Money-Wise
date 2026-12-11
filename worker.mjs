@@ -34,9 +34,8 @@ const TIMEFRAMES = {
   H4: { interval: "4h", duration: 4 * 60 * 60_000 },
   D1: { interval: "1d", duration: 24 * 60 * 60_000 },
 };
-const INTERVAL_TIMEFRAMES = Object.fromEntries(
-  Object.entries(TIMEFRAMES).map(([timeframe, value]) => [value.interval, timeframe])
-);
+const LOGIN_RATE_WINDOW_MS = 15 * 60_000;
+const LOGIN_RATE_LIMIT = 6;
 
 function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
@@ -1141,10 +1140,6 @@ async function register(request, env) {
   if (!await checkIpRateLimit(request, env, "registration", 5)) {
     return error("Too many registration attempts. Try again in 15 minutes.", 429);
   }
-  const existing = await env.DB.prepare(
-    "SELECT id FROM users WHERE lower(email) = ?"
-  ).bind(email).first();
-  if (existing) return error("An account already exists for this email. Sign in instead.", 409);
 
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const passwordHash = toBase64(await derivePassword(body.password, salt));
@@ -1161,7 +1156,7 @@ async function register(request, env) {
     ).bind(username, email, passwordHash, toBase64(salt), now).first();
   } catch (cause) {
     if (cause.message?.includes("UNIQUE")) {
-      return error("An account already exists for this email. Sign in instead.", 409);
+      return error("The account could not be created. Please try again.", 409);
     }
     throw cause;
   }
@@ -1234,48 +1229,70 @@ async function login(request, env) {
   try { body = await readJson(request); } catch (cause) { return error(cause.message); }
   if (!isRecord(body)) return error("Request body must be a JSON object.");
   const identifier = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
-  if ((!emailAddress(identifier) && !validUsername(identifier)) || !validPassword(body.password)) {
+  if (!validUsername(identifier) || !validPassword(body.password)) {
     return error("Username or password is incorrect.", 401);
   }
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
-  const bucket = toBase64(await digest(`${ip}:${identifier}`));
   const now = Date.now();
-  let existingLimit;
+  const ipBucket = toBase64(await digest(`login:ip:${ip}`));
+  let ipLimit;
   try {
-    existingLimit = await env.DB.prepare("SELECT window_started, attempts FROM auth_limits WHERE bucket = ?")
-      .bind(bucket).first();
+    ipLimit = await env.DB.prepare("SELECT window_started, attempts FROM auth_limits WHERE bucket = ?")
+      .bind(ipBucket).first();
   } catch (cause) {
     logServerError("POST /api/auth/login auth_limits lookup", cause);
     return error("Sign-in is temporarily unavailable. Please try again later.", 503);
   }
-  if (existingLimit && now - existingLimit.window_started < 15 * 60_000 && existingLimit.attempts >= 6) {
+  if (ipLimit && now - ipLimit.window_started < LOGIN_RATE_WINDOW_MS &&
+      ipLimit.attempts >= LOGIN_RATE_LIMIT) {
     return error("Too many sign-in attempts. Try again in 15 minutes.", 429);
   }
 
   let user;
   try {
-    const userColumns = await env.DB.prepare("SELECT name FROM pragma_table_info('users')").all();
-    const hasEmail = userColumns.results.some((column) => column.name === "email");
-    const lookup = hasEmail
-      ? "SELECT id, username, password_hash, password_salt FROM users WHERE lower(username) = ? OR lower(email) = ? LIMIT 1"
-      : "SELECT id, username, password_hash, password_salt FROM users WHERE lower(username) = ? LIMIT 1";
     user = await env.DB.prepare(
-      lookup
-    ).bind(...(hasEmail ? [identifier, identifier] : [identifier])).first();
+      "SELECT id, username, password_hash, password_salt FROM users WHERE lower(username) = ? LIMIT 1"
+    ).bind(identifier).first();
   } catch (cause) {
     logServerError("POST /api/auth/login credential lookup", cause);
     return error("Sign-in is temporarily unavailable. Please try again later.", 503);
   }
+  const accountBucket = toBase64(await digest(`login:account:${user?.id ?? identifier}`));
+  const pairBucket = toBase64(await digest(`login:pair:${ip}:${identifier}`));
+  let existingLimits;
+  try {
+    existingLimits = await Promise.all([accountBucket, pairBucket].map((bucket) =>
+      env.DB.prepare("SELECT window_started, attempts FROM auth_limits WHERE bucket = ?")
+        .bind(bucket).first()
+    ));
+  } catch (cause) {
+    logServerError("POST /api/auth/login auth_limits lookup", cause);
+    return error("Sign-in is temporarily unavailable. Please try again later.", 503);
+  }
+  const accountOrPairLimited = existingLimits.some((limit) =>
+    limit && now - limit.window_started < LOGIN_RATE_WINDOW_MS &&
+    limit.attempts >= LOGIN_RATE_LIMIT
+  );
   const salt = user ? fromBase64(user.password_salt) : new Uint8Array(16);
   const candidateHash = await derivePassword(body.password, salt);
   const passwordMatches = Boolean(user && equalBytes(candidateHash, fromBase64(user.password_hash)));
   if (!passwordMatches) {
-    const windowExpired = !existingLimit || now - existingLimit.window_started >= 15 * 60_000;
-    const windowStarted = windowExpired ? now : existingLimit.window_started;
-    const attempts = windowExpired ? 1 : existingLimit.attempts + 1;
-    await env.DB.prepare(
-      "INSERT INTO auth_limits (bucket, window_started, attempts) VALUES (?, ?, ?) ON CONFLICT(bucket) DO UPDATE SET window_started = excluded.window_started, attempts = excluded.attempts"
-    ).bind(bucket, windowStarted, attempts).run();
+    if (accountOrPairLimited) {
+      return error("Too many sign-in attempts. Try again in 15 minutes.", 429);
+    }
+    const bucketValues = [ipBucket, accountBucket, pairBucket];
+    await env.DB.batch(bucketValues.map((bucket) => env.DB.prepare(
+      `INSERT INTO auth_limits (bucket, window_started, attempts) VALUES (?, ?, 1)
+       ON CONFLICT(bucket) DO UPDATE SET
+         window_started = CASE
+           WHEN excluded.window_started - auth_limits.window_started >= ? THEN excluded.window_started
+           ELSE auth_limits.window_started
+         END,
+         attempts = CASE
+           WHEN excluded.window_started - auth_limits.window_started >= ? THEN 1
+           ELSE auth_limits.attempts + 1
+         END`
+    ).bind(bucket, now, LOGIN_RATE_WINDOW_MS, LOGIN_RATE_WINDOW_MS)));
     return error("Username or password is incorrect.", 401);
   }
   let access;
@@ -1288,7 +1305,8 @@ async function login(request, env) {
   if (!access) return error("Username or password is incorrect.", 401);
   if (access.status !== "active") return error("This account is suspended.", 403);
   if (access.entitlementUnavailable) return error("Subscription status is temporarily unavailable.", 503);
-  await env.DB.prepare("DELETE FROM auth_limits WHERE bucket = ?").bind(bucket).run();
+  await env.DB.prepare("DELETE FROM auth_limits WHERE bucket IN (?, ?, ?)")
+    .bind(ipBucket, accountBucket, pairBucket).run();
   const session = await createSession(user.id, env);
   return json({ user: publicUser(access) }, 200, {
     "set-cookie": sessionCookie(session.token, session.maxAge),
@@ -1616,22 +1634,6 @@ async function handleMarket(env) {
       cause.retryAfter ? { "retry-after": String(cause.retryAfter) } : {}
     );
   }
-}
-
-async function handleStreamCandle(request, env) {
-  if (request.method !== "POST") return error("Method not allowed.", 405);
-  if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
-  let body;
-  try { body = await readJson(request); } catch (cause) { return error(cause.message); }
-  const symbol = String(body?.symbol ?? "").replace(/[^a-z]/gi, "").toUpperCase();
-  const timeframe = INTERVAL_TIMEFRAMES[body?.interval];
-  if (symbol !== "GBPUSD" || !timeframe || !body.candle || body.candle.isOpen === true) {
-    return error("A completed GBP/USD candle with a supported interval is required.");
-  }
-  const normalized = normalizeCandles([body.candle], timeframe);
-  if (normalized.length !== 1) return error("BiQuote candle values or timestamp did not pass validation.");
-  await storeCandles(env, timeframe, normalized);
-  return json({ stored: true, timeframe, timestamp: normalized[0].timestamp });
 }
 
 async function handleReports(request, env, user) {
@@ -2202,7 +2204,6 @@ async function route(request, env) {
   const user = await requireUser(request, env);
   if (!user) return error("Authentication required.", 401);
   if (path.startsWith("/api/admin/")) return adminRoute(request, env, user);
-  if (path === "/api/market/candles") return handleStreamCandle(request, env);
   if (path === "/api/settings") return handleSettings(request, env, user);
   if (path === "/api/reports") return handleReports(request, env, user);
   if (path === "/api/trades") return handleTrades(request, env, user);

@@ -59,6 +59,23 @@ test("public branding assets are passed through to the Cloudflare asset binding"
   }
 });
 
+test("deployment assets exclude server-side code, configuration, migrations, and tests", async () => {
+  const ignored = new Set((await readFile(new URL("../.assetsignore", import.meta.url), "utf8"))
+    .split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
+  for (const path of [
+    "worker.mjs",
+    "billing.mjs",
+    "schema.sql",
+    "wrangler.toml",
+    "tests/**",
+    "migrations/**",
+    ".dev.vars",
+    ".env",
+  ]) {
+    assert.ok(ignored.has(path), `${path} must not be deployed as a public asset`);
+  }
+});
+
 test("customer registration rejects requests without an accepted same-origin header", async () => {
   const response = await worker.fetch(new Request("https://pipwise.example/api/auth/register", {
     method: "POST",
