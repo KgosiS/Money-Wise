@@ -4,7 +4,6 @@ import {
   encryptProviderToken,
   hasValidTokenEncryptionKey,
   initializePaystackCheckout,
-  sendActivationEmail,
   togglePaystackSubscription,
   verifyPaystackPlan,
   verifyPaystackSignature,
@@ -188,8 +187,11 @@ async function resolveUserAccess(env, user) {
   }
 
   const emailColumn = columns.has("email") ? "email" : "NULL AS email";
+  const emailVerifiedColumn = columns.has("email_verified_at")
+    ? "email_verified_at"
+    : "NULL AS email_verified_at";
   const account = await env.DB.prepare(
-    `SELECT role, status, ${emailColumn} FROM users WHERE id = ?`
+    `SELECT role, status, ${emailColumn}, ${emailVerifiedColumn} FROM users WHERE id = ?`
   ).bind(user.id).first();
   if (!account) return null;
   const resolved = { ...user, ...account, entitled: false };
@@ -258,6 +260,7 @@ function publicUser(user) {
     id: user.id,
     username: user.username,
     email: user.email ?? null,
+    emailVerified: Boolean(user.email_verified_at),
     role: user.role,
     entitled: user.role === "admin" || Boolean(user.entitled),
   };
@@ -334,8 +337,6 @@ function billingProviderConfigured(env) {
   return Boolean(env.PAYSTACK_SECRET_KEY &&
     env.PAYSTACK_PLAN_MONTHLY &&
     env.PAYSTACK_PLAN_ANNUAL &&
-    env.RESEND_API_KEY &&
-    env.PIPWISE_FROM_EMAIL &&
     hasValidTokenEncryptionKey(env.PIPWISE_TOKEN_ENCRYPTION_KEY));
 }
 
@@ -348,6 +349,8 @@ function providerPlanCode(planKey, env) {
 async function checkoutRoute(request, env, account) {
   if (request.method !== "POST") return error("Method not allowed.", 405);
   if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
+  if (!account) return error("Authentication required.", 401);
+  if (account.role !== "customer") return error("A customer account is required for checkout.", 403);
   let body;
   try { body = await readJson(request); } catch (cause) { return error(cause.message); }
   if (!isRecord(body) || !["monthly", "annual"].includes(body.planKey)) {
@@ -361,8 +364,8 @@ async function checkoutRoute(request, env, account) {
     return error("Accept the service terms and risk disclosure before continuing.");
   }
 
-  const email = account ? emailAddress(account.email) : emailAddress(body.email);
-  if (!email) return error("Enter a valid email address for payment and account activation.");
+  const email = emailAddress(account.email);
+  if (!email) return error("This account does not have a valid payment email address.");
   if (!await checkIpRateLimit(request, env, "checkout", 4)) {
     return error("Too many checkout attempts. Try again in 15 minutes.", 429);
   }
@@ -381,15 +384,7 @@ async function checkoutRoute(request, env, account) {
     intervalMonths: expectedPlan.intervalMonths,
   }, env);
 
-  let userId = account?.id ?? null;
-  if (!account) {
-    const existingUser = await env.DB.prepare(
-      "SELECT id, role, status FROM users WHERE lower(email) = ?"
-    ).bind(email).first();
-    if (existingUser) {
-      return error("Unable to start checkout for this address. Sign in to an existing account or contact support.", 409);
-    }
-  }
+  const userId = account.id;
 
   const now = new Date().toISOString();
   const existing = await env.DB.prepare(
@@ -397,13 +392,13 @@ async function checkoutRoute(request, env, account) {
        p.status AS payment_status, p.created_at, p.checkout_url, p.checkout_expires_at
      FROM subscriptions s
      JOIN payment_records p ON p.subscription_id = s.id
-     WHERE lower(p.customer_email) = ? AND s.plan_key = ?
-       AND s.user_id IS NULL AND s.status IN ('pending_payment', 'pending_activation', 'expired')
+     WHERE p.user_id = ? AND s.user_id = ? AND s.plan_key = ?
+       AND s.status IN ('pending_payment', 'pending_activation', 'expired')
        AND p.status IN ('pending', 'successful')
      ORDER BY p.created_at DESC LIMIT 1`
-  ).bind(email, plan.plan_key).first();
+  ).bind(userId, userId, plan.plan_key).first();
   if (existing?.payment_status === "successful") {
-    return error("Payment is verified. Use the activation email to finish setting up your account.", 409);
+    return error("Payment is already verified for this account.", 409);
   }
   if (existing) {
     if (existing.checkout_url && Date.parse(existing.checkout_expires_at ?? "") > Date.now()) {
@@ -419,7 +414,7 @@ async function checkoutRoute(request, env, account) {
     }
     if (verified.status === "success") {
       await applyVerifiedPayment(env, existing.provider_reference, verified, new URL(request.url).origin);
-      return error("Payment is verified. Use the activation email to finish setting up your account.", 409);
+      return error("Payment is already verified for this account.", 409);
     }
     if (verified.status === "pending" && existing.checkout_url) {
       return json({ checkoutUrl: existing.checkout_url, reference: existing.provider_reference }, 200);
@@ -502,52 +497,6 @@ async function checkoutRoute(request, env, account) {
   return json({ checkoutUrl: checkout.checkoutUrl, reference }, 201);
 }
 
-async function issueActivationInvitation(env, payment, origin) {
-  if (payment.user_id != null) return;
-  const previous = await env.DB.prepare(
-    `SELECT id, consumed_at, expires_at, email_status
-     FROM activation_invitations WHERE payment_reference = ?`
-  ).bind(payment.provider_reference).first();
-  if (previous?.consumed_at != null) return;
-  if (previous?.email_status === "sent" && previous.expires_at > Date.now()) return;
-
-  const token = randomToken();
-  const tokenHash = toBase64(await digest(token));
-  const invitationId = crypto.randomUUID();
-  const now = new Date().toISOString();
-  const expiresAt = Date.now() + 24 * 60 * 60_000;
-  await env.DB.prepare(
-    `INSERT INTO activation_invitations
-      (id, token_hash, customer_email, payment_reference, subscription_id, expires_at, created_at,
-       email_status, email_sent_at, email_failure_code)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', NULL, NULL)
-     ON CONFLICT(payment_reference) DO UPDATE SET
-       id = excluded.id, token_hash = excluded.token_hash, expires_at = excluded.expires_at,
-       created_at = excluded.created_at, email_status = 'queued',
-       email_sent_at = NULL, email_failure_code = NULL
-     WHERE activation_invitations.consumed_at IS NULL`
-  ).bind(invitationId, tokenHash, payment.customer_email, payment.provider_reference,
-    payment.subscription_id, expiresAt, now).run();
-  const activationUrl = new URL(`/#activate=${encodeURIComponent(token)}`, origin).href;
-  try {
-    const providerReference = await sendActivationEmail({
-      email: payment.customer_email,
-      username: "there",
-      activationUrl,
-      idempotencyKey: invitationId,
-    }, env);
-    await env.DB.prepare(
-      "UPDATE activation_invitations SET email_status = 'sent', email_sent_at = ?, email_failure_code = NULL WHERE id = ?"
-    ).bind(new Date().toISOString(), invitationId).run();
-    return providerReference;
-  } catch (cause) {
-    await env.DB.prepare(
-      "UPDATE activation_invitations SET email_status = 'failed', email_failure_code = 'delivery_failed' WHERE id = ?"
-    ).bind(invitationId).run();
-    throw cause;
-  }
-}
-
 function transactionPlanCode(data) {
   if (typeof data?.plan === "string") return data.plan;
   if (isRecord(data?.plan)) return data.plan.plan_code ?? null;
@@ -605,7 +554,6 @@ async function applyVerifiedPayment(env, reference, data, origin) {
     throw new Error("The verified transaction amount, currency, customer, or plan did not match.");
   }
   if (payment.status === "successful") {
-    if (payment.user_id == null) await issueActivationInvitation(env, payment, origin);
     return payment;
   }
 
@@ -649,7 +597,6 @@ async function applyVerifiedPayment(env, reference, data, origin) {
     `SELECT id, provider_reference, customer_email, user_id, subscription_id
      FROM payment_records WHERE provider_reference = ?`
   ).bind(reference).first();
-  if (updatedPayment?.user_id == null) await issueActivationInvitation(env, updatedPayment, origin);
   return updatedPayment;
 }
 
@@ -661,11 +608,16 @@ async function recordFailedPayment(env, reference, data) {
       data.amount <= 0 || data.currency !== "ZAR" || !planCode) return;
 
   const existing = await env.DB.prepare(
-    `SELECT id, customer_email, amount_minor, currency, status, subscription_id
-     FROM payment_records WHERE provider_reference = ? AND provider = 'paystack'`
+    `SELECT p.id, p.customer_email, p.amount_minor, p.currency, p.status, p.subscription_id,
+       s.provider_plan_code, s.accepted_amount_minor
+     FROM payment_records p JOIN subscriptions s ON s.id = p.subscription_id
+     WHERE p.provider_reference = ? AND p.provider = 'paystack'`
   ).bind(reference).first();
   if (existing) {
-    if (emailAddress(existing.customer_email) !== email || existing.currency !== "ZAR") {
+    if (emailAddress(existing.customer_email) !== email || existing.currency !== "ZAR" ||
+        existing.amount_minor !== data.amount ||
+        existing.accepted_amount_minor !== existing.amount_minor ||
+        existing.provider_plan_code !== planCode) {
       throw new Error("The failed transaction did not match its stored checkout.");
     }
     const failedAt = new Date().toISOString();
@@ -682,7 +634,8 @@ async function recordFailedPayment(env, reference, data) {
   }
 
   const matches = await env.DB.prepare(
-    `SELECT s.id, s.user_id, s.plan_key, s.current_period_end
+    `SELECT s.id, s.user_id, s.plan_key, s.current_period_end,
+       s.accepted_amount_minor, s.accepted_currency
      FROM subscriptions s JOIN users u ON u.id = s.user_id
      WHERE s.provider = 'paystack' AND s.status IN ('active', 'past_due')
        AND s.provider_plan_code = ?
@@ -691,6 +644,9 @@ async function recordFailedPayment(env, reference, data) {
   ).bind(planCode, data.customer?.customer_code ?? null, email).all();
   if (matches.results.length !== 1) return;
   const subscription = matches.results[0];
+  if (subscription.accepted_amount_minor !== data.amount || subscription.accepted_currency !== "ZAR") {
+    throw new Error("The failed recurring transaction did not match its stored subscription.");
+  }
   const now = new Date().toISOString();
   await env.DB.prepare(
     `INSERT INTO payment_records
@@ -832,13 +788,6 @@ async function handlePaystackDispute(env, eventType, data, origin) {
            AND p.verified_at IS NOT NULL
        )`
   ).bind(now, payment.subscription_id, now).run();
-  if (payment.user_id == null) {
-    const restoredPayment = await env.DB.prepare(
-      `SELECT id, provider_reference, customer_email, user_id, subscription_id
-       FROM payment_records WHERE id = ? AND status IN ('successful', 'partially_refunded')`
-    ).bind(payment.id).first();
-    if (restoredPayment) await issueActivationInvitation(env, restoredPayment, origin);
-  }
 }
 
 async function activateAccount(request, env) {
@@ -873,10 +822,10 @@ async function activateAccount(request, env) {
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO users
-        (username, email, password_hash, password_salt, role, status, terms_version,
+        (username, email, email_verified_at, password_hash, password_salt, role, status, terms_version,
          terms_accepted_at, risk_disclosure_version, risk_disclosure_accepted_at, created_at)
-       VALUES (?, ?, ?, ?, 'customer', 'active', ?, ?, ?, ?, ?)`
-    ).bind(body.username.toLowerCase(), invitation.customer_email, passwordHash, toBase64(salt),
+       VALUES (?, ?, ?, ?, ?, 'customer', 'active', ?, ?, ?, ?, ?)`
+    ).bind(body.username.toLowerCase(), invitation.customer_email, now, passwordHash, toBase64(salt),
       PAYMENT_TERMS_VERSION, now, PAYMENT_RISK_VERSION, now, now),
     env.DB.prepare(
       `UPDATE payment_records SET user_id = (SELECT id FROM users WHERE lower(email) = lower(?))
@@ -893,7 +842,7 @@ async function activateAccount(request, env) {
     ).bind(Date.now(), invitation.id),
   ]);
   const user = await env.DB.prepare(
-    "SELECT id, username, email, role FROM users WHERE lower(email) = lower(?)"
+    "SELECT id, username, email, email_verified_at, role FROM users WHERE lower(email) = lower(?)"
   ).bind(invitation.customer_email).first();
   if (!user) throw new Error("The activated account could not be loaded.");
   const session = await createSession(user.id, env);
@@ -901,40 +850,6 @@ async function activateAccount(request, env) {
   return json({ user: { ...publicUser(user), entitled } }, 201, {
     "set-cookie": sessionCookie(session.token, session.maxAge),
   });
-}
-
-async function resendActivation(request, env) {
-  if (request.method !== "POST") return error("Method not allowed.", 405);
-  if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
-  let body;
-  try { body = await readJson(request); } catch (cause) { return error(cause.message); }
-  const email = isRecord(body) ? emailAddress(body.email) : null;
-  if (!email) return error("Enter the email address used at checkout.");
-  if (!await checkIpRateLimit(request, env, "activation-resend", 3)) {
-    return error("Too many activation requests. Try again in 15 minutes.", 429);
-  }
-  const payment = await env.DB.prepare(
-    `SELECT p.id, p.provider_reference, p.customer_email, p.user_id, p.subscription_id
-     FROM payment_records p JOIN subscriptions s ON s.id = p.subscription_id
-     WHERE p.provider = 'paystack' AND lower(p.customer_email) = ?
-       AND p.status IN ('successful', 'partially_refunded') AND p.verified_at IS NOT NULL
-       AND p.user_id IS NULL AND s.user_id IS NULL
-       AND s.status IN ('pending_activation', 'expired')
-     ORDER BY p.created_at DESC LIMIT 1`
-  ).bind(email).first();
-  if (payment && (!env.PAYSTACK_SECRET_KEY || !env.RESEND_API_KEY ||
-      !env.PIPWISE_FROM_EMAIL || !hasValidTokenEncryptionKey(env.PIPWISE_TOKEN_ENCRYPTION_KEY))) {
-    return error("Activation delivery is not configured. Contact support.", 503);
-  }
-  if (payment) {
-    const verified = await verifyPaystackTransaction(payment.provider_reference, env);
-    if (verified.reference === payment.provider_reference && verified.status === "success") {
-      await applyVerifiedPayment(env, payment.provider_reference, verified, new URL(request.url).origin);
-    }
-  }
-  return json({
-    message: "If a verified payment is awaiting activation for that address, a new link will be sent.",
-  }, 202);
 }
 
 async function handlePaystackWebhook(request, env) {
@@ -1170,7 +1085,7 @@ async function expireSubscriptions(env) {
   }
 }
 
-async function checkoutStatus(request, env) {
+async function checkoutStatus(request, env, account) {
   if (request.method !== "POST") return error("Method not allowed.", 405);
   if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
   let body;
@@ -1179,45 +1094,82 @@ async function checkoutStatus(request, env) {
       !/^pipwise-[a-f0-9-]{36}$/.test(body.reference)) return error("Payment reference is invalid.");
 
   const payment = await env.DB.prepare(
-    `SELECT p.status, p.verified_at, p.user_id, i.email_status
+    `SELECT p.status, p.verified_at, p.user_id
      FROM payment_records p
-     LEFT JOIN activation_invitations i ON i.payment_reference = p.provider_reference
-     WHERE p.provider = 'paystack' AND p.provider_reference = ?`
-  ).bind(body.reference).first();
+     WHERE p.provider = 'paystack' AND p.provider_reference = ? AND p.user_id = ?`
+  ).bind(body.reference, account.id).first();
   if (!payment) return error("Payment reference was not found.", 404);
 
   if (["successful", "partially_refunded"].includes(payment.status) && payment.verified_at) {
-    if (payment.user_id != null) return json({ status: "verified" });
-    if (payment.email_status === "sent") return json({ status: "activation_email_sent" });
-    if (payment.email_status === "failed") return json({ status: "activation_email_failed" });
-    return json({ status: "pending" });
+    return json({ status: "verified" });
   }
   return json({ status: payment.status });
 }
 
-async function confirmCheckout(request, env) {
+async function confirmCheckout(request, env, account) {
   if (request.method !== "POST") return error("Method not allowed.", 405);
   if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
   let body;
   try { body = await readJson(request); } catch (cause) { return error(cause.message); }
   if (!isRecord(body) || typeof body.reference !== "string" ||
       !/^pipwise-[a-f0-9-]{36}$/.test(body.reference)) return error("Payment reference is invalid.");
-  if (!env.PAYSTACK_SECRET_KEY || !env.RESEND_API_KEY || !env.PIPWISE_FROM_EMAIL ||
-      !hasValidTokenEncryptionKey(env.PIPWISE_TOKEN_ENCRYPTION_KEY)) {
+  if (!env.PAYSTACK_SECRET_KEY || !hasValidTokenEncryptionKey(env.PIPWISE_TOKEN_ENCRYPTION_KEY)) {
     return error("Payment confirmation is not configured.", 503);
   }
+  const storedPayment = await env.DB.prepare(
+    `SELECT provider_reference FROM payment_records
+     WHERE provider = 'paystack' AND provider_reference = ? AND user_id = ?`
+  ).bind(body.reference, account.id).first();
+  if (!storedPayment) return error("Payment reference was not found.", 404);
   const verified = await verifyPaystackTransaction(body.reference, env);
   if (verified.reference !== body.reference || verified.status !== "success") {
     return json({ status: "pending" }, 202);
   }
-  const payment = await applyVerifiedPayment(env, body.reference, verified, new URL(request.url).origin);
-  return json({
-    status: payment?.user_id == null ? "activation_email_sent" : "verified",
-  });
+  await applyVerifiedPayment(env, body.reference, verified, new URL(request.url).origin);
+  return json({ status: "verified" });
 }
 
 async function register(request, env) {
-  return error("Customer registration is disabled. A verified payment and activation invitation are required.", 410);
+  if (request.method !== "POST") return error("Method not allowed.", 405);
+  if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
+  let body;
+  try { body = await readJson(request); } catch (cause) { return error(cause.message); }
+  const email = isRecord(body) ? emailAddress(body.email) : null;
+  if (!email || !validPassword(body.password)) {
+    return error("Enter a valid email address and a password of at least 12 characters.");
+  }
+  if (!await checkIpRateLimit(request, env, "registration", 5)) {
+    return error("Too many registration attempts. Try again in 15 minutes.", 429);
+  }
+  const existing = await env.DB.prepare(
+    "SELECT id FROM users WHERE lower(email) = ?"
+  ).bind(email).first();
+  if (existing) return error("An account already exists for this email. Sign in instead.", 409);
+
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const passwordHash = toBase64(await derivePassword(body.password, salt));
+  const username = `customer-${randomToken().slice(0, 16)}`;
+  const now = new Date().toISOString();
+  let user;
+  try {
+    user = await env.DB.prepare(
+      `INSERT INTO users
+        (username, email, password_hash, password_salt, role, status, terms_version,
+         terms_accepted_at, risk_disclosure_version, risk_disclosure_accepted_at, created_at)
+       VALUES (?, ?, ?, ?, 'customer', 'active', NULL, NULL, NULL, NULL, ?)
+       RETURNING id, username, email, role, email_verified_at`
+    ).bind(username, email, passwordHash, toBase64(salt), now).first();
+  } catch (cause) {
+    if (cause.message?.includes("UNIQUE")) {
+      return error("An account already exists for this email. Sign in instead.", 409);
+    }
+    throw cause;
+  }
+  if (!user) throw new Error("The new account could not be loaded.");
+  const session = await createSession(user.id, env);
+  return json({ user: publicUser(user) }, 201, {
+    "set-cookie": sessionCookie(session.token, session.maxAge),
+  });
 }
 
 async function setupStatus(env) {
@@ -1281,11 +1233,12 @@ async function login(request, env) {
   let body;
   try { body = await readJson(request); } catch (cause) { return error(cause.message); }
   if (!isRecord(body)) return error("Request body must be a JSON object.");
-  if (!validUsername(body.username) || !validPassword(body.password)) {
+  const identifier = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
+  if ((!emailAddress(identifier) && !validUsername(identifier)) || !validPassword(body.password)) {
     return error("Username or password is incorrect.", 401);
   }
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
-  const bucket = toBase64(await digest(`${ip}:${body.username.toLowerCase()}`));
+  const bucket = toBase64(await digest(`${ip}:${identifier}`));
   const now = Date.now();
   let existingLimit;
   try {
@@ -1301,9 +1254,14 @@ async function login(request, env) {
 
   let user;
   try {
+    const userColumns = await env.DB.prepare("SELECT name FROM pragma_table_info('users')").all();
+    const hasEmail = userColumns.results.some((column) => column.name === "email");
+    const lookup = hasEmail
+      ? "SELECT id, username, password_hash, password_salt FROM users WHERE lower(username) = ? OR lower(email) = ? LIMIT 1"
+      : "SELECT id, username, password_hash, password_salt FROM users WHERE lower(username) = ? LIMIT 1";
     user = await env.DB.prepare(
-      "SELECT id, username, password_hash, password_salt FROM users WHERE username = ?"
-    ).bind(body.username.toLowerCase()).first();
+      lookup
+    ).bind(...(hasEmail ? [identifier, identifier] : [identifier])).first();
   } catch (cause) {
     logServerError("POST /api/auth/login credential lookup", cause);
     return error("Sign-in is temporarily unavailable. Please try again later.", 503);
@@ -1362,7 +1320,7 @@ async function resetPassword(request, env) {
   if (!validUsername(body.username) || !validPassword(body.password)) {
     return error("Use the existing username and a password of at least 12 characters.");
   }
-  const user = await env.DB.prepare("SELECT id FROM users WHERE username = ?")
+  const user = await env.DB.prepare("SELECT id FROM users WHERE lower(username) = ?")
     .bind(body.username.toLowerCase()).first();
   if (!user) return error("Account not found.", 404);
   const salt = crypto.getRandomValues(new Uint8Array(16));
@@ -2200,16 +2158,19 @@ async function route(request, env) {
     return await handlePaystackWebhook(request, env);
   }
   if (path === "/api/billing/confirm" && request.method === "POST") {
-    return await confirmCheckout(request, env);
+    const account = await requestAccount(request, env);
+    if (!account) return error("Authentication required.", 401);
+    if (account.role !== "customer") return error("A customer account is required.", 403);
+    return await confirmCheckout(request, env, account);
   }
   if (path === "/api/billing/status" && request.method === "POST") {
-    return await checkoutStatus(request, env);
+    const account = await requestAccount(request, env);
+    if (!account) return error("Authentication required.", 401);
+    if (account.role !== "customer") return error("A customer account is required.", 403);
+    return await checkoutStatus(request, env, account);
   }
   if (path === "/api/auth/activate" && request.method === "POST") {
     return await activateAccount(request, env);
-  }
-  if (path === "/api/auth/activation/resend" && request.method === "POST") {
-    return await resendActivation(request, env);
   }
   if (path === "/api/auth/register" && request.method === "POST") return register(request, env);
   if (path === "/api/auth/setup-status" && request.method === "GET") return setupStatus(env);
@@ -2230,7 +2191,7 @@ async function route(request, env) {
   if (path === "/api/billing" || path === "/api/billing/checkout" ||
       path === "/api/billing/subscription") {
     const account = await requestAccount(request, env);
-    if (path !== "/api/billing/checkout" && !account) return error("Authentication required.", 401);
+    if (!account) return error("Authentication required.", 401);
     return await billingRoute(request, env, account);
   }
   if (path === "/api/market" && request.method === "GET") {

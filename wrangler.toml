@@ -2,6 +2,9 @@ name = "money-wise"
 main = "worker.mjs"
 compatibility_date = "2026-12-09"
 
+[vars]
+PIPWISE_CHECKOUT_ENABLED = "true"
+
 [assets]
 directory = "./"
 binding = "ASSETS"

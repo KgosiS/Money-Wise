@@ -395,3 +395,45 @@ test("billing lifecycle migration extends paid-platform tables without weakening
     db.close();
   }
 });
+
+test("customer-first migration adds an unverified-email marker and opens the checkout switch without changing accounts", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(await readFile(new URL("../schema.sql", import.meta.url), "utf8"));
+    db.prepare(
+      "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES ('kgosi_fx', 'existing-hash', 'existing-salt', '2026-01-01')"
+    ).run();
+    db.exec(await readFile(new URL("../migrations/0001_paid_platform.sql", import.meta.url), "utf8"));
+    db.exec(await readFile(new URL("../migrations/0002_paystack_billing.sql", import.meta.url), "utf8"));
+    db.exec(await readFile(new URL("../migrations/0003_subscription_lifecycle.sql", import.meta.url), "utf8"));
+    db.exec(await readFile(new URL("../migrations/0004_customer_first_checkout.sql", import.meta.url), "utf8"));
+
+    assert.deepEqual(
+      { ...db.prepare("SELECT username, email, password_hash, password_salt, role, email_verified_at FROM users").get() },
+      {
+        username: "kgosi_fx",
+        email: null,
+        password_hash: "existing-hash",
+        password_salt: "existing-salt",
+        role: "admin",
+        email_verified_at: null,
+      },
+    );
+    assert.equal(
+      db.prepare("SELECT setting_value FROM site_settings WHERE setting_key = 'checkout_enabled'").get().setting_value,
+      "true",
+    );
+    assert.deepEqual(
+      db.prepare("SELECT plan_key, version, amount_minor FROM plans ORDER BY interval_months").all()
+        .map((plan) => ({ ...plan })),
+      [
+        { plan_key: "monthly", version: 2, amount_minor: 14900 },
+        { plan_key: "annual", version: 2, amount_minor: 149000 },
+      ],
+    );
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM plan_price_history").get().count, 4);
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    db.close();
+  }
+});

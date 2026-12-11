@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash, createHmac, webcrypto } from "node:crypto";
+import { createHash, createHmac, randomBytes, webcrypto } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../worker.mjs";
@@ -17,8 +17,6 @@ const envSecrets = {
   PAYSTACK_SECRET_KEY: "sk_test_local-only",
   PAYSTACK_PLAN_MONTHLY: "PLN_monthly",
   PAYSTACK_PLAN_ANNUAL: "PLN_annual",
-  RESEND_API_KEY: "re_local-only",
-  PIPWISE_FROM_EMAIL: "PIPWISE <billing@example.test>",
   PIPWISE_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
 };
 
@@ -71,7 +69,22 @@ async function migratedDatabase() {
   db.exec(await readFile(new URL("../migrations/0001_paid_platform.sql", import.meta.url), "utf8"));
   db.exec(await readFile(new URL("../migrations/0002_paystack_billing.sql", import.meta.url), "utf8"));
   db.exec(await readFile(new URL("../migrations/0003_subscription_lifecycle.sql", import.meta.url), "utf8"));
+  db.exec(await readFile(new URL("../migrations/0004_customer_first_checkout.sql", import.meta.url), "utf8"));
   return db;
+}
+
+function addCustomer(db, email) {
+  const suffix = randomBytes(6).toString("hex");
+  const username = `test-${suffix}`;
+  const user = db.prepare(
+    `INSERT INTO users (username, email, password_hash, password_salt, created_at)
+     VALUES (?, ?, 'test-hash', 'test-salt', ?) RETURNING id`
+  ).get(username, email, new Date().toISOString());
+  const token = randomBytes(32).toString("base64url");
+  const tokenHash = createHash("sha256").update(token).digest("base64");
+  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
+    .run(tokenHash, user.id, Date.now() + 60_000);
+  return { id: user.id, username, email, token, cookie: `pipwise_session=${token}` };
 }
 
 async function addActiveCustomerSubscription(db, encryptedToken = null) {
@@ -136,8 +149,180 @@ test("Paystack plans must match the server price, currency, and interval", async
   );
 });
 
+test("customer registration hashes the password, creates a session, and keeps email explicitly unverified", async (t) => {
+  const db = await migratedDatabase();
+  t.after(() => db.close());
+  const env = { DB: createD1(db) };
+  const registerRequest = () => worker.fetch(new Request("https://pipwise.example/api/auth/register", {
+    method: "POST",
+    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    body: JSON.stringify({
+      email: "  Customer@Example.test ",
+      password: "A-Long-Local-Test-Password-123",
+    }),
+  }), env);
+
+  const response = await registerRequest();
+  assert.equal(response.status, 201);
+  const { user } = await response.json();
+  assert.equal(user.email, "customer@example.test");
+  assert.equal(user.role, "customer");
+  assert.equal(user.entitled, false);
+  assert.equal(user.emailVerified, false);
+  const cookie = response.headers.get("set-cookie");
+  assert.match(cookie, /HttpOnly; Secure; SameSite=Strict/);
+  const token = cookie.match(/pipwise_session=([^;]+)/)[1];
+  assert.ok(token);
+  assert.equal(JSON.stringify(user).includes(token), false);
+
+  const stored = db.prepare(
+    "SELECT email, password_hash, password_salt, email_verified_at FROM users WHERE id = ?"
+  ).get(user.id);
+  assert.equal(stored.email, "customer@example.test");
+  assert.notEqual(stored.password_hash, "A-Long-Local-Test-Password-123");
+  assert.equal(Buffer.from(stored.password_hash, "base64").length, 32);
+  assert.equal(stored.email_verified_at, null);
+  assert.equal(db.prepare("SELECT token_hash FROM sessions WHERE user_id = ?").get(user.id).token_hash,
+    createHash("sha256").update(decodeURIComponent(token)).digest("base64"));
+
+  const me = await worker.fetch(new Request("https://pipwise.example/api/auth/me", {
+    headers: { cookie: `pipwise_session=${token}` },
+  }), env);
+  assert.equal(me.status, 200);
+  assert.equal((await me.json()).user.emailVerified, false);
+  assert.equal((await registerRequest()).status, 409);
+
+  const login = await worker.fetch(new Request("https://pipwise.example/api/auth/login", {
+    method: "POST",
+    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    body: JSON.stringify({ username: "CUSTOMER@example.test", password: "A-Long-Local-Test-Password-123" }),
+  }), env);
+  assert.equal(login.status, 200);
+  assert.equal((await login.json()).user.emailVerified, false);
+  assert.match(login.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=Strict/);
+});
+
+test("operator-assisted password recovery stores a new hash and revokes existing sessions", async (t) => {
+  const db = await migratedDatabase();
+  t.after(() => db.close());
+  const env = { DB: createD1(db), PIPWISE_SETUP_SECRET: "operator-reset-secret" };
+  const registration = await worker.fetch(new Request("https://pipwise.example/api/auth/register", {
+    method: "POST",
+    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    body: JSON.stringify({
+      email: "recovery@example.test",
+      password: "A-Long-Local-Test-Password-123",
+    }),
+  }), env);
+  const registered = (await registration.json()).user;
+  const sessionCookieValue = registration.headers.get("set-cookie").split(";")[0];
+  const originalHash = db.prepare("SELECT password_hash FROM users WHERE id = ?").get(registered.id).password_hash;
+  const reset = await worker.fetch(new Request("https://pipwise.example/api/auth/reset", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-admin-secret": "operator-reset-secret",
+    },
+    body: JSON.stringify({
+      username: registered.username,
+      password: "A-Different-Local-Test-Password-456",
+    }),
+  }), env);
+  assert.equal(reset.status, 200);
+  assert.notEqual(db.prepare("SELECT password_hash FROM users WHERE id = ?").get(registered.id).password_hash, originalHash);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sessions WHERE user_id = ?").get(registered.id).count, 0);
+
+  const oldSession = await worker.fetch(new Request("https://pipwise.example/api/auth/me", {
+    headers: { cookie: sessionCookieValue },
+  }), env);
+  assert.equal(oldSession.status, 401);
+  const login = await worker.fetch(new Request("https://pipwise.example/api/auth/login", {
+    method: "POST",
+    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    body: JSON.stringify({
+      username: "recovery@example.test",
+      password: "A-Different-Local-Test-Password-456",
+    }),
+  }), env);
+  assert.equal(login.status, 200);
+  assert.equal((await login.json()).user.emailVerified, false);
+});
+
+test("public Paystack plans show checkout enabled without any email provider configuration", async (t) => {
+  const db = await migratedDatabase();
+  t.after(() => db.close());
+  const response = await worker.fetch(new Request("https://pipwise.example/api/plans"), {
+    DB: createD1(db),
+    ...envSecrets,
+    PIPWISE_CHECKOUT_ENABLED: "true",
+  });
+  assert.equal(response.status, 200);
+  const plans = await response.json();
+  assert.deepEqual(plans.map(({ planKey, amountMinor, checkoutEnabled }) => ({
+    planKey, amountMinor, checkoutEnabled,
+  })), [
+    { planKey: "monthly", amountMinor: 14900, checkoutEnabled: true },
+    { planKey: "annual", amountMinor: 149000, checkoutEnabled: true },
+  ]);
+});
+
+test("checkout requires an authenticated customer and ignores attempts to change the account email", async (t) => {
+  const db = await migratedDatabase();
+  const account = addCustomer(db, "owner@example.test");
+  const originalFetch = globalThis.fetch;
+  const initialized = [];
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    db.close();
+  });
+  globalThis.fetch = async (url, options = {}) => {
+    const parsedUrl = new URL(url);
+    if (parsedUrl.pathname === "/plan/PLN_monthly") {
+      return Response.json({
+        status: true,
+        data: { plan_code: "PLN_monthly", amount: 14900, currency: "ZAR", interval: "monthly" },
+      });
+    }
+    initialized.push(JSON.parse(options.body));
+    return Response.json({
+      status: true,
+      data: { authorization_url: "https://checkout.paystack.com/account-bound" },
+    });
+  };
+  const request = (cookie, body) => worker.fetch(new Request("https://pipwise.example/api/billing/checkout", {
+    method: "POST",
+    headers: {
+      origin: "https://pipwise.example",
+      "content-type": "application/json",
+      ...(cookie ? { cookie } : {}),
+    },
+    body: JSON.stringify(body),
+  }), { DB: createD1(db), ...envSecrets, PIPWISE_CHECKOUT_ENABLED: "true" });
+
+  const unauthenticated = await request(null, {
+    planKey: "monthly", acceptedTerms: true, acceptedRisk: true,
+  });
+  assert.equal(unauthenticated.status, 401);
+  assert.equal(initialized.length, 0);
+
+  const response = await request(account.cookie, {
+    planKey: "monthly",
+    email: "attacker@example.test",
+    acceptedTerms: true,
+    acceptedRisk: true,
+  });
+  assert.equal(response.status, 201);
+  assert.equal(initialized[0].email, account.email);
+  assert.equal(db.prepare("SELECT user_id FROM payment_records").get().user_id, account.id);
+  assert.equal(db.prepare("SELECT customer_email FROM payment_records").get().customer_email, account.email);
+});
+
 test("checkout remains server-disabled unless both the Worker flag and D1 setting are enabled", async (t) => {
   const db = await migratedDatabase();
+  db.prepare(
+    "UPDATE site_settings SET setting_value = 'false' WHERE setting_key = 'checkout_enabled'"
+  ).run();
+  const account = addCustomer(db, "customer@example.test");
   const originalFetch = globalThis.fetch;
   let fetchCalls = 0;
   t.after(() => {
@@ -150,10 +335,13 @@ test("checkout remains server-disabled unless both the Worker flag and D1 settin
   };
   const response = await worker.fetch(new Request("https://pipwise.example/api/billing/checkout", {
     method: "POST",
-    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    headers: {
+      origin: "https://pipwise.example",
+      "content-type": "application/json",
+      cookie: account.cookie,
+    },
     body: JSON.stringify({
       planKey: "monthly",
-      email: "customer@example.test",
       acceptedTerms: true,
       acceptedRisk: true,
     }),
@@ -169,6 +357,7 @@ test("checkout remains server-disabled unless both the Worker flag and D1 settin
 
 test("checkout rejects a malformed provider-token encryption key before contacting Paystack", async (t) => {
   const db = await migratedDatabase();
+  const account = addCustomer(db, "customer@example.test");
   db.prepare(
     "UPDATE site_settings SET setting_value = 'true' WHERE setting_key = 'checkout_enabled'"
   ).run();
@@ -184,10 +373,13 @@ test("checkout rejects a malformed provider-token encryption key before contacti
   };
   const response = await worker.fetch(new Request("https://pipwise.example/api/billing/checkout", {
     method: "POST",
-    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    headers: {
+      origin: "https://pipwise.example",
+      "content-type": "application/json",
+      cookie: account.cookie,
+    },
     body: JSON.stringify({
       planKey: "monthly",
-      email: "customer@example.test",
       acceptedTerms: true,
       acceptedRisk: true,
     }),
@@ -203,6 +395,7 @@ test("checkout rejects a malformed provider-token encryption key before contacti
 
 test("checkout ignores client-supplied prices and initializes the server-verified Paystack plan", async (t) => {
   const db = await migratedDatabase();
+  const account = addCustomer(db, "customer@example.test");
   const now = new Date().toISOString();
   db.prepare(
     "UPDATE site_settings SET setting_value = 'true', updated_at = ? WHERE setting_key = 'checkout_enabled'"
@@ -231,10 +424,13 @@ test("checkout ignores client-supplied prices and initializes the server-verifie
   };
   const response = await worker.fetch(new Request("https://pipwise.example/api/billing/checkout", {
     method: "POST",
-    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    headers: {
+      origin: "https://pipwise.example",
+      "content-type": "application/json",
+      cookie: account.cookie,
+    },
     body: JSON.stringify({
       planKey: "monthly",
-      email: "customer@example.test",
       amountMinor: 1,
       acceptedTerms: true,
       acceptedRisk: true,
@@ -252,10 +448,14 @@ test("checkout ignores client-supplied prices and initializes the server-verifie
   assert.equal(requestedBodies[0].amount, undefined);
   assert.equal(db.prepare("SELECT amount_minor FROM payment_records").get().amount_minor, 14900);
   assert.equal(db.prepare("SELECT accepted_amount_minor FROM subscriptions").get().accepted_amount_minor, 14900);
+  assert.equal(db.prepare("SELECT user_id FROM payment_records").get().user_id, account.id);
+  assert.equal(db.prepare("SELECT user_id FROM subscriptions").get().user_id, account.id);
+  assert.equal(requestedBodies[0].email, account.email);
 });
 
 test("annual checkout enforces the published price and provider interval", async (t) => {
   const db = await migratedDatabase();
+  const account = addCustomer(db, "annual@example.test");
   db.prepare(
     "UPDATE site_settings SET setting_value = 'true' WHERE setting_key = 'checkout_enabled'"
   ).run();
@@ -286,10 +486,10 @@ test("annual checkout enforces the published price and provider interval", async
     headers: {
       origin: "https://pipwise.example",
       "content-type": "application/json",
+      cookie: account.cookie,
     },
     body: JSON.stringify({
       planKey: "annual",
-      email: "annual@example.test",
       amountMinor: 1,
       acceptedTerms: true,
       acceptedRisk: true,
@@ -331,14 +531,16 @@ test("checkout rate limiting is per client IP even when email addresses vary", a
       origin: "https://pipwise.example",
       "content-type": "application/json",
       "cf-connecting-ip": "203.0.113.55",
+      cookie: accounts[index].cookie,
     },
     body: JSON.stringify({
       planKey: "monthly",
-      email: `customer-${index}@example.test`,
       acceptedTerms: true,
       acceptedRisk: true,
     }),
   }), { DB: createD1(db), ...envSecrets, PIPWISE_CHECKOUT_ENABLED: "true" });
+  const accounts = Array.from({ length: 5 }, (_, index) =>
+    addCustomer(db, `customer-${index}@example.test`));
   for (let index = 0; index < 4; index += 1) {
     assert.equal((await checkout(index)).status, 201);
   }
@@ -348,6 +550,7 @@ test("checkout rate limiting is per client IP even when email addresses vary", a
 
 test("stale abandoned checkouts expire and no longer block a new payment attempt", async (t) => {
   const db = await migratedDatabase();
+  const account = addCustomer(db, "retry@example.test");
   db.prepare(
     "UPDATE site_settings SET setting_value = 'true' WHERE setting_key = 'checkout_enabled'"
   ).run();
@@ -357,17 +560,17 @@ test("stale abandoned checkouts expire and no longer block a new payment attempt
       (id, user_id, plan_key, plan_version, accepted_plan_name, accepted_interval_months,
        accepted_amount_minor, accepted_currency, price_accepted_at, terms_version, terms_accepted_at,
        risk_disclosure_version, risk_disclosure_accepted_at, provider, status, created_at, updated_at)
-     VALUES ('stale-sub', NULL, 'monthly', 1, 'Monthly', 1, 14900, 'ZAR', ?, 'terms-v1', ?,
+     VALUES ('stale-sub', ?, 'monthly', 1, 'Monthly', 1, 14900, 'ZAR', ?, 'terms-v1', ?,
        'risk-v1', ?, 'paystack', 'pending_payment', ?, ?)`
-  ).run(old, old, old, old, old);
+  ).run(account.id, old, old, old, old, old);
   db.prepare(
     `INSERT INTO payment_records
       (id, provider, provider_reference, customer_email, plan_key, amount_minor, currency,
        status, user_id, subscription_id, created_at, checkout_url, checkout_expires_at)
      VALUES ('stale-payment', 'paystack', 'stale-reference', 'retry@example.test', 'monthly',
-       14900, 'ZAR', 'pending', NULL, 'stale-sub', ?, 'https://checkout.paystack.com/old',
+       14900, 'ZAR', 'pending', ?, 'stale-sub', ?, 'https://checkout.paystack.com/old',
        ?)`
-  ).run(old, old);
+  ).run(account.id, old, old);
   const originalFetch = globalThis.fetch;
   t.after(() => {
     globalThis.fetch = originalFetch;
@@ -392,10 +595,13 @@ test("stale abandoned checkouts expire and no longer block a new payment attempt
   };
   const response = await worker.fetch(new Request("https://pipwise.example/api/billing/checkout", {
     method: "POST",
-    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    headers: {
+      origin: "https://pipwise.example",
+      "content-type": "application/json",
+      cookie: account.cookie,
+    },
     body: JSON.stringify({
       planKey: "monthly",
-      email: "retry@example.test",
       acceptedTerms: true,
       acceptedRisk: true,
     }),
@@ -408,6 +614,7 @@ test("stale abandoned checkouts expire and no longer block a new payment attempt
 
 test("a still-pending checkout resumes its original Paystack URL instead of creating another charge", async (t) => {
   const db = await migratedDatabase();
+  const account = addCustomer(db, "resume@example.test");
   db.prepare(
     "UPDATE site_settings SET setting_value = 'true' WHERE setting_key = 'checkout_enabled'"
   ).run();
@@ -417,17 +624,17 @@ test("a still-pending checkout resumes its original Paystack URL instead of crea
       (id, user_id, plan_key, plan_version, accepted_plan_name, accepted_interval_months,
        accepted_amount_minor, accepted_currency, price_accepted_at, terms_version, terms_accepted_at,
        risk_disclosure_version, risk_disclosure_accepted_at, provider, status, created_at, updated_at)
-     VALUES ('resume-sub', NULL, 'monthly', 1, 'Monthly', 1, 14900, 'ZAR', ?, 'terms-v1', ?,
+     VALUES ('resume-sub', ?, 'monthly', 1, 'Monthly', 1, 14900, 'ZAR', ?, 'terms-v1', ?,
        'risk-v1', ?, 'paystack', 'pending_payment', ?, ?)`
-  ).run(old, old, old, old, old);
+  ).run(account.id, old, old, old, old, old);
   db.prepare(
     `INSERT INTO payment_records
       (id, provider, provider_reference, customer_email, plan_key, amount_minor, currency,
        status, user_id, subscription_id, created_at, checkout_url, checkout_expires_at)
      VALUES ('resume-payment', 'paystack', 'resume-reference', 'resume@example.test', 'monthly',
-       14900, 'ZAR', 'pending', NULL, 'resume-sub', ?, 'https://checkout.paystack.com/resume',
+       14900, 'ZAR', 'pending', ?, 'resume-sub', ?, 'https://checkout.paystack.com/resume',
        ?)`
-  ).run(old, old);
+  ).run(account.id, old, old);
   const originalFetch = globalThis.fetch;
   let initializeCalls = 0;
   t.after(() => {
@@ -453,10 +660,13 @@ test("a still-pending checkout resumes its original Paystack URL instead of crea
   };
   const response = await worker.fetch(new Request("https://pipwise.example/api/billing/checkout", {
     method: "POST",
-    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    headers: {
+      origin: "https://pipwise.example",
+      "content-type": "application/json",
+      cookie: account.cookie,
+    },
     body: JSON.stringify({
       planKey: "monthly",
-      email: "resume@example.test",
       acceptedTerms: true,
       acceptedRisk: true,
     }),
@@ -467,119 +677,211 @@ test("a still-pending checkout resumes its original Paystack URL instead of crea
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM subscriptions").get().count, 1);
 });
 
-test("verified Paystack payment sends one activation link and atomically activates the account", async (t) => {
+test("verified Paystack payment activates the same account and duplicate webhooks are idempotent", async (t) => {
   const db = await migratedDatabase();
+  const originalFetch = globalThis.fetch;
+  let reference;
+  let subscriptionId;
+  let verifyCalls = 0;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    db.close();
+  });
+  globalThis.fetch = async (url, options = {}) => {
+    const parsedUrl = new URL(url);
+    assert.equal(parsedUrl.hostname, "api.paystack.co");
+    if (parsedUrl.pathname === "/plan/PLN_monthly") {
+      return Response.json({
+        status: true,
+        data: { plan_code: "PLN_monthly", amount: 14900, currency: "ZAR", interval: "monthly" },
+      });
+    }
+    if (parsedUrl.pathname === "/transaction/initialize") {
+      return Response.json({
+        status: true,
+        data: { authorization_url: "https://checkout.paystack.com/customer-journey" },
+      });
+    }
+    assert.equal(parsedUrl.pathname, `/transaction/verify/${reference}`);
+    verifyCalls += 1;
+    return Response.json({
+      status: true,
+      data: {
+        reference,
+        status: "success",
+        amount: 14900,
+        currency: "ZAR",
+        plan: "PLN_monthly",
+        customer: { email: "customer@example.test", customer_code: "CUS_test" },
+        subscription: { subscription_code: "SUB_test", email_token: "provider-token" },
+      },
+    });
+  };
+
+  const registration = await worker.fetch(new Request("https://pipwise.example/api/auth/register", {
+    method: "POST",
+    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    body: JSON.stringify({
+      email: "customer@example.test",
+      password: "A-Long-Local-Test-Password-123",
+    }),
+  }), { DB: createD1(db) });
+  assert.equal(registration.status, 201);
+  const registeredUser = (await registration.json()).user;
+  assert.equal(registeredUser.emailVerified, false);
+  const account = {
+    id: registeredUser.id,
+    email: registeredUser.email,
+    cookie: registration.headers.get("set-cookie").split(";")[0],
+  };
+  const checkoutResponse = await worker.fetch(new Request("https://pipwise.example/api/billing/checkout", {
+    method: "POST",
+    headers: {
+      origin: "https://pipwise.example",
+      "content-type": "application/json",
+      cookie: account.cookie,
+    },
+    body: JSON.stringify({
+      planKey: "monthly",
+      acceptedTerms: true,
+      acceptedRisk: true,
+    }),
+  }), { DB: createD1(db), ...envSecrets, PIPWISE_CHECKOUT_ENABLED: "true" });
+  assert.equal(checkoutResponse.status, 201);
+  const checkout = await checkoutResponse.json();
+  reference = checkout.reference;
+  subscriptionId = db.prepare(
+    "SELECT subscription_id FROM payment_records WHERE provider_reference = ?"
+  ).get(reference).subscription_id;
+
+  const payload = JSON.stringify({ event: "charge.success", data: { reference, id: 123 } });
+  const webhook = () => worker.fetch(new Request("https://pipwise.example/api/payments/paystack/webhook", {
+    method: "POST",
+    headers: { "x-paystack-signature": sign(payload) },
+    body: payload,
+  }), { DB: createD1(db), ...envSecrets });
+
+  const response = await webhook();
+  assert.equal(response.status, 200);
+  assert.equal(db.prepare("SELECT status FROM subscriptions WHERE id = ?").get(subscriptionId).status, "active");
+  assert.equal(db.prepare("SELECT status FROM payment_records WHERE provider_reference = ?").get(reference).status, "successful");
+  assert.equal(db.prepare("SELECT user_id FROM subscriptions WHERE id = ?").get(subscriptionId).user_id, account.id);
+  assert.equal(db.prepare("SELECT user_id FROM payment_records WHERE provider_reference = ?").get(reference).user_id, account.id);
+  assert.equal(db.prepare("SELECT email_verified_at FROM users WHERE id = ?").get(account.id).email_verified_at, null);
+  const originalPeriodEnd = db.prepare("SELECT current_period_end FROM subscriptions WHERE id = ?")
+    .get(subscriptionId).current_period_end;
+
+  const duplicate = await webhook();
+  assert.equal(duplicate.status, 200);
+  assert.equal(verifyCalls, 1);
+  assert.equal(db.prepare("SELECT current_period_end FROM subscriptions WHERE id = ?")
+    .get(subscriptionId).current_period_end, originalPeriodEnd);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM activation_invitations WHERE payment_reference = ?")
+    .get(reference).count, 0);
+
+  const statusResponse = await worker.fetch(new Request("https://pipwise.example/api/billing/status", {
+    method: "POST",
+    headers: {
+      origin: "https://pipwise.example",
+      "content-type": "application/json",
+      cookie: account.cookie,
+    },
+    body: JSON.stringify({ reference }),
+  }), { DB: createD1(db), ...envSecrets });
+  assert.equal(statusResponse.status, 200);
+  assert.deepEqual(await statusResponse.json(), { status: "verified" });
+
+  const anonymousStatus = await worker.fetch(new Request("https://pipwise.example/api/billing/status", {
+    method: "POST",
+    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    body: JSON.stringify({ reference }),
+  }), { DB: createD1(db), ...envSecrets });
+  assert.equal(anonymousStatus.status, 401);
+  const otherAccount = addCustomer(db, "other@example.test");
+  const otherStatus = await worker.fetch(new Request("https://pipwise.example/api/billing/status", {
+    method: "POST",
+    headers: {
+      origin: "https://pipwise.example",
+      "content-type": "application/json",
+      cookie: otherAccount.cookie,
+    },
+    body: JSON.stringify({ reference }),
+  }), { DB: createD1(db), ...envSecrets });
+  assert.equal(otherStatus.status, 404);
+
+  const otherConfirmation = await worker.fetch(new Request("https://pipwise.example/api/billing/confirm", {
+    method: "POST",
+    headers: {
+      origin: "https://pipwise.example",
+      "content-type": "application/json",
+      cookie: otherAccount.cookie,
+    },
+    body: JSON.stringify({ reference }),
+  }), { DB: createD1(db), ...envSecrets });
+  assert.equal(otherConfirmation.status, 404);
+  assert.equal(verifyCalls, 1);
+
+  const confirmation = await worker.fetch(new Request("https://pipwise.example/api/billing/confirm", {
+    method: "POST",
+    headers: {
+      origin: "https://pipwise.example",
+      "content-type": "application/json",
+      cookie: account.cookie,
+    },
+    body: JSON.stringify({ reference }),
+  }), { DB: createD1(db), ...envSecrets });
+  assert.equal(confirmation.status, 200);
+  assert.deepEqual(await confirmation.json(), { status: "verified" });
+  assert.equal(verifyCalls, 2);
+  assert.equal(db.prepare("SELECT current_period_end FROM subscriptions WHERE id = ?")
+    .get(subscriptionId).current_period_end, originalPeriodEnd);
+});
+
+test("a signed but unverified success webhook never activates a subscription", async (t) => {
+  const db = await migratedDatabase();
+  const account = addCustomer(db, "pending@example.test");
   const now = new Date().toISOString();
-  const subscriptionId = "pending-subscription";
-  const reference = "pipwise-123e4567-e89b-12d3-a456-426614174000";
+  const reference = "pipwise-123e4567-e89b-12d3-a456-426614174001";
   db.prepare(
     `INSERT INTO subscriptions
       (id, user_id, plan_key, plan_version, accepted_plan_name, accepted_interval_months,
        accepted_amount_minor, accepted_currency, price_accepted_at, terms_version, terms_accepted_at,
        risk_disclosure_version, risk_disclosure_accepted_at, provider, status, created_at, updated_at,
        provider_plan_code)
-     VALUES (?, NULL, 'monthly', 1, 'Monthly', 1, 14900, 'ZAR', ?, 'terms-v1', ?,
+     VALUES ('unverified-sub', ?, 'monthly', 1, 'Monthly', 1, 14900, 'ZAR', ?, 'terms-v1', ?,
        'risk-v1', ?, 'paystack', 'pending_payment', ?, ?, 'PLN_monthly')`
-  ).run(subscriptionId, now, now, now, now, now);
+  ).run(account.id, now, now, now, now, now);
   db.prepare(
     `INSERT INTO payment_records
       (id, provider, provider_reference, customer_email, plan_key, amount_minor, currency,
        status, user_id, subscription_id, created_at)
-     VALUES ('pending-payment', 'paystack', ?, 'customer@example.test', 'monthly', 14900,
-       'ZAR', 'pending', NULL, ?, ?)`
-  ).run(reference, subscriptionId, now);
-
+     VALUES ('unverified-payment', 'paystack', ?, ?, 'monthly', 14900, 'ZAR', 'pending', ?, 'unverified-sub', ?)`
+  ).run(reference, account.email, account.id, now);
   const originalFetch = globalThis.fetch;
-  let emailBody;
-  let emailCalls = 0;
   t.after(() => {
     globalThis.fetch = originalFetch;
     db.close();
   });
-  globalThis.fetch = async (url, options) => {
-    if (new URL(url).hostname === "api.paystack.co") {
-      return Response.json({
-        status: true,
-        data: {
-          reference,
-          status: "success",
-          amount: 14900,
-          currency: "ZAR",
-          plan: "PLN_monthly",
-          customer: { email: "customer@example.test", customer_code: "CUS_test" },
-        },
-      });
-    }
-    assert.equal(new URL(url).hostname, "api.resend.com");
-    emailCalls += 1;
-    emailBody = JSON.parse(options.body);
-    return Response.json({ id: "email_test_1" });
-  };
-
-  const payload = JSON.stringify({
-    event: "charge.success",
-    data: { reference, id: 123 },
+  globalThis.fetch = async () => Response.json({
+    status: true,
+    data: {
+      reference,
+      status: "pending",
+      amount: 14900,
+      currency: "ZAR",
+      plan: "PLN_monthly",
+      customer: { email: account.email },
+    },
   });
-  const request = () => worker.fetch(new Request("https://pipwise.example/api/payments/paystack/webhook", {
+  const payload = JSON.stringify({ event: "charge.success", data: { reference } });
+  const response = await worker.fetch(new Request("https://pipwise.example/api/payments/paystack/webhook", {
     method: "POST",
     headers: { "x-paystack-signature": sign(payload) },
     body: payload,
   }), { DB: createD1(db), ...envSecrets });
-
-  const pendingStatus = await worker.fetch(new Request("https://pipwise.example/api/billing/status", {
-    method: "POST",
-    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
-    body: JSON.stringify({ reference }),
-  }), { DB: createD1(db), ...envSecrets });
-  assert.equal(pendingStatus.status, 200);
-  assert.deepEqual(await pendingStatus.json(), { status: "pending" });
-
-  const response = await request();
-  assert.equal(response.status, 200);
-  assert.equal(db.prepare("SELECT status FROM subscriptions WHERE id = ?").get(subscriptionId).status, "pending_activation");
-  assert.equal(db.prepare("SELECT status FROM payment_records WHERE provider_reference = ?").get(reference).status, "successful");
-  assert.equal(db.prepare("SELECT email_status FROM activation_invitations WHERE payment_reference = ?").get(reference).email_status, "sent");
-  assert.equal(emailCalls, 1);
-
-  const statusResponse = await worker.fetch(new Request("https://pipwise.example/api/billing/status", {
-    method: "POST",
-    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
-    body: JSON.stringify({ reference }),
-  }), { DB: createD1(db), ...envSecrets });
-  assert.equal(statusResponse.status, 200);
-  assert.deepEqual(await statusResponse.json(), { status: "activation_email_sent" });
-
-  const duplicate = await request();
-  assert.equal(duplicate.status, 200);
-  assert.equal(emailCalls, 1);
-
-  const activationUrl = new URL(emailBody.text.match(/https:\/\/\S+/)[0]);
-  assert.equal(activationUrl.search, "");
-  const activationToken = new URLSearchParams(activationUrl.hash.slice(1)).get("activate");
-  const activationResponse = await worker.fetch(new Request("https://pipwise.example/api/auth/activate", {
-    method: "POST",
-    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
-    body: JSON.stringify({
-      token: activationToken,
-      username: "new-customer",
-      password: "A-Long-Local-Test-Password-123",
-    }),
-  }), { DB: createD1(db), ...envSecrets });
-  assert.equal(activationResponse.status, 201);
-  assert.equal(db.prepare("SELECT status FROM subscriptions WHERE id = ?").get(subscriptionId).status, "active");
-  assert.equal(db.prepare("SELECT user_id FROM payment_records WHERE provider_reference = ?").get(reference).user_id, 2);
-  assert.equal(db.prepare("SELECT role FROM users WHERE username = 'new-customer'").get().role, "customer");
-  assert.match(activationResponse.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=Strict/);
-  const replayResponse = await worker.fetch(new Request("https://pipwise.example/api/auth/activate", {
-    method: "POST",
-    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
-    body: JSON.stringify({
-      token: activationToken,
-      username: "another-customer",
-      password: "A-Long-Local-Test-Password-123",
-    }),
-  }), { DB: createD1(db), ...envSecrets });
-  assert.equal(replayResponse.status, 410);
+  assert.equal(response.status, 500);
+  assert.equal(db.prepare("SELECT status FROM subscriptions WHERE id = 'unverified-sub'").get().status, "pending_payment");
+  assert.equal(db.prepare("SELECT status FROM payment_records WHERE id = 'unverified-payment'").get().status, "pending");
 });
 
 test("recurring Paystack charges are independently verified and extend the paid period", async (t) => {
@@ -891,11 +1193,13 @@ test("a lost dispute resolution remains disputed and does not restore access", a
   assert.equal(db.prepare("SELECT status FROM subscriptions WHERE id = ?").get(subscriptionId).status, "suspended");
 });
 
-test("activation resend re-verifies payment and issues a fresh fragment-based link", async (t) => {
+test("previously issued legacy activation invitations remain single-use without adding email delivery", async (t) => {
   const db = await migratedDatabase();
   const now = new Date().toISOString();
   const periodStart = new Date(Date.now() - 60_000).toISOString();
   const periodEnd = new Date(Date.now() + 30 * 24 * 60 * 60_000).toISOString();
+  const activationToken = randomBytes(32).toString("base64url");
+  const tokenHash = createHash("sha256").update(activationToken).digest("base64");
   db.prepare(
     `INSERT INTO subscriptions
       (id, user_id, plan_key, plan_version, accepted_plan_name, accepted_interval_months,
@@ -916,63 +1220,9 @@ test("activation resend re-verifies payment and issues a fresh fragment-based li
     `INSERT INTO activation_invitations
       (id, token_hash, customer_email, payment_reference, subscription_id, expires_at, created_at,
        email_status, email_sent_at)
-     VALUES ('expired-invite', 'old-token-hash', 'resend@example.test', 'resend-reference',
+     VALUES ('legacy-invite', ?, 'resend@example.test', 'resend-reference',
        'resend-sub', ?, ?, 'sent', ?)`
-  ).run(Date.now() - 1000, now, now);
-  const originalFetch = globalThis.fetch;
-  let activationEmail;
-  let emailCalls = 0;
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-    db.close();
-  });
-  globalThis.fetch = async (url, options) => {
-    if (new URL(url).hostname === "api.paystack.co") {
-      return Response.json({
-        status: true,
-        data: {
-          reference: "resend-reference",
-          status: "success",
-          amount: 14900,
-          currency: "ZAR",
-          plan: "PLN_monthly",
-          customer: { email: "resend@example.test" },
-        },
-      });
-    }
-    emailCalls += 1;
-    activationEmail = JSON.parse(options.body);
-    return Response.json({ id: "email_resend_1" });
-  };
-  const request = () => worker.fetch(new Request("https://pipwise.example/api/auth/activation/resend", {
-    method: "POST",
-    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
-    body: JSON.stringify({ email: "resend@example.test" }),
-  }), { DB: createD1(db), ...envSecrets });
-  assert.equal((await request()).status, 202);
-  const invitation = db.prepare(
-    "SELECT token_hash, email_status, expires_at FROM activation_invitations WHERE payment_reference = 'resend-reference'"
-  ).get();
-  assert.equal(invitation.email_status, "sent");
-  assert.ok(invitation.expires_at > Date.now());
-  const activationUrl = new URL(activationEmail.text.match(/https:\/\/\S+/)[0]);
-  assert.equal(activationUrl.search, "");
-  assert.ok(new URLSearchParams(activationUrl.hash.slice(1)).get("activate"));
-  assert.notEqual(invitation.token_hash, "old-token-hash");
-  assert.equal((await request()).status, 202);
-  assert.equal(emailCalls, 1);
-  const periodExpired = new Date(Date.now() - 60_000).toISOString();
-  db.prepare(
-    "UPDATE subscriptions SET current_period_end = ? WHERE id = 'resend-sub'"
-  ).run(periodExpired);
-  db.prepare(
-    "UPDATE payment_records SET period_end = ? WHERE provider_reference = 'resend-reference'"
-  ).run(periodExpired);
-  let scheduledTask;
-  worker.scheduled({}, { DB: createD1(db) }, { waitUntil(task) { scheduledTask = task; } });
-  await scheduledTask;
-  assert.equal(db.prepare("SELECT status FROM subscriptions WHERE id = 'resend-sub'").get().status, "expired");
-  const activationToken = new URLSearchParams(activationUrl.hash.slice(1)).get("activate");
+  ).run(tokenHash, Date.now() + 60 * 60_000, now, now);
   const activation = await worker.fetch(new Request("https://pipwise.example/api/auth/activate", {
     method: "POST",
     headers: { origin: "https://pipwise.example", "content-type": "application/json" },
@@ -983,8 +1233,23 @@ test("activation resend re-verifies payment and issues a fresh fragment-based li
     }),
   }), { DB: createD1(db), ...envSecrets });
   assert.equal(activation.status, 201);
-  assert.equal((await activation.json()).user.entitled, false);
-  assert.equal(db.prepare("SELECT status FROM subscriptions WHERE id = 'resend-sub'").get().status, "expired");
+  const activatedUser = (await activation.json()).user;
+  assert.equal(activatedUser.email, "resend@example.test");
+  assert.equal(activatedUser.emailVerified, true);
+  assert.equal(db.prepare("SELECT status FROM subscriptions WHERE id = 'resend-sub'").get().status, "active");
+  assert.equal(db.prepare("SELECT user_id FROM payment_records WHERE provider_reference = 'resend-reference'").get().user_id, activatedUser.id);
+  assert.match(activation.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=Strict/);
+  const replay = await worker.fetch(new Request("https://pipwise.example/api/auth/activate", {
+    method: "POST",
+    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    body: JSON.stringify({
+      token: activationToken,
+      username: "another-customer",
+      password: "A-Long-Local-Test-Password-123",
+    }),
+  }), { DB: createD1(db), ...envSecrets });
+  assert.equal(replay.status, 410);
+  db.close();
 });
 
 test("webhook body limits reject oversized streamed bodies before buffering", async () => {

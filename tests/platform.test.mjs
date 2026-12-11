@@ -78,6 +78,9 @@ test("platform authorization enforces subscriptions, roles and per-user settings
       "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES ('kgosi_fx', ?, ?, ?)"
     ).run(await passwordHash(adminPassword, adminSalt), Buffer.from(adminSalt).toString("base64"), new Date().toISOString());
     db.exec(await readFile(new URL("../migrations/0001_paid_platform.sql", import.meta.url), "utf8"));
+    db.exec(await readFile(new URL("../migrations/0002_paystack_billing.sql", import.meta.url), "utf8"));
+    db.exec(await readFile(new URL("../migrations/0003_subscription_lifecycle.sql", import.meta.url), "utf8"));
+    db.exec(await readFile(new URL("../migrations/0004_customer_first_checkout.sql", import.meta.url), "utf8"));
 
     const insertCustomer = db.prepare(
       "INSERT INTO users (username, email, password_hash, password_salt, status, created_at) VALUES (?, ?, 'hash', 'salt', ?, ?)"
@@ -196,7 +199,12 @@ test("platform authorization enforces subscriptions, roles and per-user settings
       headers: { origin: "https://pipwise.example", "content-type": "application/json" },
       body: JSON.stringify({ email: "new@example.test", password: "Unused-Local-Test-123" }),
     }), env);
-    assert.equal(registrationResponse.status, 410);
+    assert.equal(registrationResponse.status, 201);
+    const registration = await registrationResponse.json();
+    assert.equal(registration.user.email, "new@example.test");
+    assert.equal(registration.user.emailVerified, false);
+    assert.equal(registration.user.entitled, false);
+    assert.match(registrationResponse.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=Strict/);
     assert.deepEqual(await (await fetch("/auth/setup-status")).json(), { setupAvailable: false });
 
     const createPlanResponse = await worker.fetch(new Request("https://pipwise.example/api/admin/plans", {
@@ -291,13 +299,13 @@ test("platform authorization enforces subscriptions, roles and per-user settings
       }),
     }), env);
     assert.equal(updatePlanDescriptionResponse.status, 200);
-    assert.equal((await updatePlanDescriptionResponse.json()).version, 2);
+    assert.equal((await updatePlanDescriptionResponse.json()).version, 3);
     assert.equal(db.prepare(
       "SELECT accepted_amount_minor FROM subscriptions WHERE user_id = ?"
     ).get(activeCustomer).accepted_amount_minor, 14900);
     assert.equal(db.prepare(
       "SELECT COUNT(*) AS count FROM plan_price_history WHERE plan_key = 'monthly'"
-    ).get().count, 2);
+    ).get().count, 3);
     const updatedPublicPlans = await (await fetch("/plans")).json();
     assert.ok(!updatedPublicPlans.some((plan) => plan.planKey === "quarterly"));
     assert.ok(!updatedPublicPlans.some((plan) => plan.planKey === "draft-plan"));
@@ -339,6 +347,7 @@ test("legacy sole-operator login works without SaaS tables and preserves session
       id: 1,
       username: "kgosi_fx",
       email: null,
+      emailVerified: false,
       role: "admin",
       entitled: true,
     });

@@ -102,13 +102,13 @@
     <section class="public-section public-section-alt" id="how-it-works">
       <div class="public-section-heading">
         <p class="eyebrow">HOW ACCESS WILL WORK</p>
-        <h2>Paid access, before account activation.</h2>
-        <p>Plan pricing is shown for transparency. Customer enrollment stays closed until billing, legal terms and account safeguards are verified.</p>
+        <h2>Create your account before checkout.</h2>
+        <p>Register with your email and password, then complete Paystack checkout. Access is enabled only after server-side payment verification.</p>
       </div>
       <div class="public-steps">
         <article><span>01</span><div><h3>Choose a plan</h3><p>Monthly and annual ZAR prices are displayed. Additional plan intervals may be published as configured.</p></div></article>
-        <article><span>02</span><div><h3>Pay through verified checkout</h3><p>Checkout remains disabled until South African card billing and provider requirements are confirmed.</p></div></article>
-        <article><span>03</span><div><h3>Activate your account</h3><p>A verified payment unlocks a single-use activation invitation sent to the checkout email. No free customer signup is offered.</p></div></article>
+        <article><span>02</span><div><h3>Register securely</h3><p>Your password is hashed and your account session is created before payment. Your email remains explicitly unverified.</p></div></article>
+        <article><span>03</span><div><h3>Pay through verified checkout</h3><p>Paystack payments are checked directly by the server before the same account receives access.</p></div></article>
       </div>
     </section>
 
@@ -122,8 +122,10 @@
         <p class="public-plan-notice">Loading current plan information…</p>
       </div>
       <form id="public-checkout-form" class="panel public-checkout hidden">
-        <div class="section-heading"><div><p class="eyebrow">SECURE HOSTED CHECKOUT</p><h2 id="public-selected-plan">Choose a plan above</h2></div></div>
-        <label>Email for payment and account activation<input name="email" type="email" maxlength="254" autocomplete="email" required></label>
+        <div class="section-heading"><div><p class="eyebrow">ACCOUNT FIRST · HOSTED CHECKOUT</p><h2 id="public-selected-plan">Choose a plan above</h2></div></div>
+        <label>Email address<input name="email" type="email" maxlength="254" autocomplete="email" required></label>
+        <label>Password (at least 12 characters)<input name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+        <p class="muted">No email-verification or email-delivery service is configured, so your email will be marked unverified. Keep your password safe: forgotten passwords must currently be reset by the operator.</p>
         <label class="admin-checkbox"><input name="acceptedTerms" type="checkbox" required>I have read and accept the service terms.</label>
         <label class="admin-checkbox"><input name="acceptedRisk" type="checkbox" required>I have read and accept the forex risk disclosure.</label>
         <p id="public-checkout-message" class="notice hidden" role="status"></p>
@@ -131,12 +133,6 @@
       </form>
       <p id="public-annual-savings" class="public-plan-savings hidden"></p>
       <p id="public-checkout-availability" class="public-plan-notice">Checkout, renewals, payment collection and customer activation are disabled. No payment will be requested from this page.</p>
-      <form id="activation-resend-form" class="panel public-checkout">
-        <div class="section-heading"><div><p class="eyebrow">ACCOUNT ACTIVATION</p><h2>Paid but still need an activation email?</h2></div></div>
-        <label>Email used at checkout<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
-        <button class="button button-secondary" type="submit">Resend activation instructions</button>
-        <p id="activation-resend-message" class="notice hidden" role="status"></p>
-      </form>
     </section>
 
     <section class="public-section public-section-alt" id="security">
@@ -154,8 +150,8 @@
     <section class="public-section" id="faq">
       <div class="public-section-heading"><p class="eyebrow">QUESTIONS</p><h2>Frequently asked</h2></div>
       <div class="public-faq">
-        <details><summary>Can I create an account for free?</summary><p>No. There is no public customer registration or free trial. Enrollment is closed until verified paid checkout is configured.</p></details>
-        <details><summary>Which payment methods are available?</summary><p>Paystack hosted checkout is integrated, but checkout remains unavailable until merchant eligibility, recurring billing and fees are verified and the production configuration is explicitly enabled.</p></details>
+        <details><summary>Can I create an account before paying?</summary><p>Yes. Register with your email address and password before checkout. The email is not verified because this service does not send email.</p></details>
+        <details><summary>Which payment methods are available?</summary><p>Paystack hosted checkout is used when the production Paystack credentials and plan codes are configured. Access is granted only after the server verifies payment directly with Paystack.</p></details>
         <details><summary>Does PIPWISE place trades or guarantee outcomes?</summary><p>No. It is a research and journaling workspace; it does not connect to a broker for order execution and makes no profit or performance guarantees.</p></details>
         <details><summary>How do I cancel or request a refund?</summary><p>Cancellation and refund terms are pending configuration and South African legal review. Sales will not open before those terms are published.</p></details>
       </div>
@@ -168,8 +164,8 @@
           <h3>Preliminary service terms</h3>
           <p><strong>Provider:</strong> The legal name and service address of the PIPWISE operator have not yet been published. This summary is not an offer or a completed contract.</p>
           <p><strong>Service:</strong> PIPWISE provides a private GBP/USD market-research, charting, risk-planning and journaling workspace. It does not execute trades, custody funds or connect to a broker for order placement. Features and availability may change.</p>
-          <p><strong>Pricing and renewals:</strong> Prices shown are informational only. Checkout and account activation are disabled. If subscriptions are opened later, final checkout must show the total, billing interval, any automatic renewal, cancellation method and effective terms before payment. No renewal is authorized by viewing this page.</p>
-          <p><strong>Cancellation and refunds:</strong> The final process and applicable rights must be published before sales open. No purchase can currently be made here. Contact the verified operator once those details are available.</p>
+          <p><strong>Pricing and renewals:</strong> Checkout displays the selected total, billing interval and renewal terms before payment. Monthly and annual subscriptions are R149 and R1,490 respectively. Cancellation and refund rights remain subject to the final published policy and applicable law.</p>
+          <p><strong>Cancellation and refunds:</strong> The final process and applicable rights must be published before sales open. Review the current checkout and published support contact for availability and applicable instructions.</p>
           <p><strong>Use:</strong> Users are responsible for protecting credentials and evaluating information independently. No investment, trading or profit outcome is promised. Mandatory consumer rights are not excluded by this summary.</p>
           <p><strong>Outstanding:</strong> Final operator identity, governing terms, complaint process, cancellation/refund policy and South African legal review are required before enrollment.</p>
         </article>
@@ -178,7 +174,7 @@
           <p><strong>Information handled:</strong> The private application stores account identifiers and password hashes, authentication sessions, user-entered settings, reports, journal entries and manually entered research notes. Passwords are not stored in plain text. The public page does not include account data in its metadata or previews.</p>
           <p><strong>Purpose:</strong> Account data is used to authenticate users, provide research tools, protect the service and maintain user-specific records. Operational security logs may record an operation and error details; passwords, session tokens and request bodies must not be logged.</p>
           <p><strong>Market data:</strong> The dashboard uses third-party BiQuote indicative market data. The browser connects to BiQuote for the live read-only stream. Review the provider's own privacy and service terms before use.</p>
-          <p><strong>Payments:</strong> Payment processing and customer enrollment are disabled. This site does not request or collect payment card data.</p>
+          <p><strong>Payments and email:</strong> Paystack hosts card checkout; PIPWISE does not collect card data. Email addresses are not verified and no verification or password-reset email is sent.</p>
           <p><strong>Retention, rights and contact:</strong> Specific retention periods, data-subject request handling, operator/controller details, processor list and privacy contact remain to be confirmed and published before enrollment. South African privacy requirements, including applicable POPIA obligations, require operator review.</p>
         </article>
         <article id="legal-risk">
@@ -212,8 +208,8 @@
       </div>
       <div class="auth-form-wrap">
         <form id="login-form" class="auth-form">
-          <label for="login-username">Username</label>
-          <input id="login-username" name="username" autocomplete="username" required minlength="3" maxlength="64">
+          <label for="login-username">Email or administrator username</label>
+          <input id="login-username" name="username" type="text" autocomplete="username" required minlength="3" maxlength="254" placeholder="Email address or administrator username">
           <label for="login-password">Password</label>
           <input id="login-password" name="password" type="password" autocomplete="current-password" required>
           <button class="button button-primary button-wide" type="submit">Sign in securely</button>
@@ -229,7 +225,7 @@
           <button class="button button-primary button-wide" type="submit">Create operator account</button>
         </form>
         <p id="auth-message" class="notice hidden" role="status"></p>
-        <p id="auth-footnote" class="auth-footnote">Customer account activation is unavailable until paid checkout is verified and enabled.</p>
+        <p id="auth-footnote" class="auth-footnote">Customer accounts can be created before checkout. Email is not verified; forgotten passwords require operator assistance.</p>
       </div>
       <p class="auth-disclaimer">Educational research only. Currency markets involve substantial risk; no signal is a promise of profit.</p>
     </div>
@@ -460,6 +456,7 @@
         <section class="page" id="page-billing" aria-labelledby="billing-title">
           <div class="page-heading"><div><p class="eyebrow">SUBSCRIPTION MANAGEMENT</p><h1 id="billing-title">Billing</h1><p class="subheading">Verified payments control subscription access. Browser redirects never activate an account.</p></div><button id="billing-refresh" class="button button-secondary" type="button">Refresh</button></div>
           <div id="billing-message" class="notice hidden" role="status"></div>
+          <p id="email-verification-notice" class="notice notice-info">Your account email is unverified. PIPWISE does not send email; password recovery is currently handled by the operator.</p>
           <section class="panel settings-section">
             <div class="section-heading"><div><p class="eyebrow">CURRENT PLAN</p><h2 id="billing-plan-name">No subscription</h2></div><span id="billing-status" class="subtle-tag">—</span></div>
             <div class="report-level-grid">

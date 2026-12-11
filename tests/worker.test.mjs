@@ -59,13 +59,13 @@ test("public branding assets are passed through to the Cloudflare asset binding"
   }
 });
 
-test("customer registration remains disabled even without a same-origin browser request", async () => {
+test("customer registration rejects requests without an accepted same-origin header", async () => {
   const response = await worker.fetch(new Request("https://pipwise.example/api/auth/register", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({}),
   }), env);
-  assert.equal(response.status, 410);
+  assert.equal(response.status, 403);
 });
 
 test("initial setup status exposes only whether an operator account is needed", async () => {

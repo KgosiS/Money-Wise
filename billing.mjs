@@ -1,5 +1,4 @@
 const PAYSTACK_API = "https://api.paystack.co";
-const RESEND_API = "https://api.resend.com";
 
 function bytesToHex(bytes) {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -162,45 +161,4 @@ export async function togglePaystackSubscription(enabled, code, token, env) {
     method: "POST",
     body: { code, token },
   });
-}
-
-function escapeHtml(value) {
-  return value.replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  })[character]);
-}
-
-export async function sendActivationEmail({ email, username, activationUrl, idempotencyKey }, env) {
-  const safeName = escapeHtml(username);
-  const safeUrl = escapeHtml(activationUrl);
-  const response = await fetch(new URL("/emails", RESEND_API), {
-    method: "POST",
-    headers: {
-      accept: "application/json",
-      authorization: `Bearer ${env.RESEND_API_KEY}`,
-      "content-type": "application/json",
-      "idempotency-key": idempotencyKey,
-    },
-    body: JSON.stringify({
-      from: env.PIPWISE_FROM_EMAIL,
-      to: [email],
-      subject: "Activate your PIPWISE account",
-      text: `Hello ${username},\n\nYour payment was verified. Complete account activation using this single-use link:\n${activationUrl}\n\nThe link expires in 24 hours.`,
-      html: `<p>Hello ${safeName},</p><p>Your payment was verified. Complete account activation using this single-use link:</p><p><a href="${safeUrl}">Activate your PIPWISE account</a></p><p>The link expires in 24 hours.</p>`,
-    }),
-  });
-  let result;
-  try {
-    result = await response.json();
-  } catch {
-    throw new Error("The activation email provider returned an unreadable response.");
-  }
-  if (!response.ok || typeof result?.id !== "string") {
-    throw new Error("The activation email could not be sent.");
-  }
-  return result.id;
 }

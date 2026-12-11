@@ -87,8 +87,8 @@ function showAuth(message = "") {
     $("#login-form").classList.toggle("hidden", setupAvailable);
     $("#initial-admin-form").classList.toggle("hidden", !setupAvailable);
     $("#auth-footnote").textContent = setupAvailable
-      ? "This one-time setup creates only the operator account. Customer registration remains disabled."
-      : "Customer account activation is unavailable until paid checkout is verified and enabled.";
+      ? "This one-time setup creates only the operator account. Customers register from the public pricing page."
+      : "Customer accounts can be created before checkout. Email is not verified; forgotten passwords require operator assistance.";
   }).catch((cause) => showAuthMessage(cause.message));
 }
 
@@ -111,6 +111,8 @@ function showAuthMessage(message, kind = "error") {
 function showApplication(user) {
   state.user = user;
   $("#account-name").textContent = user.username;
+  const emailNotice = $("#email-verification-notice");
+  emailNotice.classList.toggle("hidden", user.role !== "customer" || user.emailVerified);
   $$(".admin-only").forEach((item) => item.classList.toggle("hidden", user.role !== "admin"));
   $("#public-site").classList.add("hidden");
   $("#auth-screen").classList.add("hidden");
@@ -1329,7 +1331,7 @@ function renderPublicPlans(plans) {
       if (plan.checkoutEnabled) {
         message.classList.add("hidden");
       } else {
-        message.textContent = "Sandbox checkout has not been configured yet. No payment can be started.";
+        message.textContent = "Checkout is not configured at this time. No payment can be started.";
         message.className = "notice notice-warning";
       }
     });
@@ -1393,19 +1395,34 @@ async function submitPublicCheckout(event) {
     return;
   }
   button.disabled = true;
-  button.textContent = "Preparing secure checkout…";
+  button.textContent = "Creating account…";
+  let registration;
   try {
+    registration = await api("/auth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        email: form.elements.email.value,
+        password: form.elements.password.value,
+      }),
+    });
+    form.elements.password.value = "";
+    button.textContent = "Preparing secure checkout…";
     const checkout = await api("/billing/checkout", {
       method: "POST",
       body: JSON.stringify({
         planKey: state.selectedPlanKey,
-        email: form.elements.email.value,
         acceptedTerms: form.elements.acceptedTerms.checked,
         acceptedRisk: form.elements.acceptedRisk.checked,
       }),
     });
     window.location.assign(checkout.checkoutUrl);
   } catch (cause) {
+    if (registration) {
+      form.reset();
+      showApplication(registration.user);
+      showToast(`Your account was created, but checkout could not start: ${cause.message}`);
+      return;
+    }
     $("#public-checkout-message").textContent = cause.message;
     $("#public-checkout-message").className = "notice notice-warning";
     button.disabled = !state.publicPlans?.some((plan) => plan.planKey === state.selectedPlanKey && plan.checkoutEnabled);
@@ -1436,14 +1453,6 @@ async function handlePaymentReturn(reference) {
     }
     if (result.status === "pending") {
       status.textContent = "Payment is still processing. Do not pay again; this page will not grant access until payment is verified. You can refresh to check again.";
-      return;
-    }
-    if (result.status === "activation_email_sent") {
-      status.textContent = "Payment verified. Check the email used at checkout for your single-use account activation link.";
-      return;
-    }
-    if (result.status === "activation_email_failed") {
-      status.textContent = "Payment was verified, but the activation email could not be delivered. Use the activation resend form or contact support.";
       return;
     }
     if (result.status === "failed") {
@@ -1477,28 +1486,6 @@ async function submitActivation(event) {
   } catch (cause) {
     $("#activation-message").textContent = cause.message;
     $("#activation-message").className = "notice notice-warning";
-    button.disabled = false;
-  }
-}
-
-async function submitActivationResend(event) {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const button = form.querySelector("button[type=submit]");
-  const message = $("#activation-resend-message");
-  button.disabled = true;
-  try {
-    const result = await api("/auth/activation/resend", {
-      method: "POST",
-      body: JSON.stringify({ email: form.elements.email.value }),
-    });
-    message.textContent = result.message;
-    message.className = "notice notice-info";
-    form.reset();
-  } catch (cause) {
-    message.textContent = cause.message;
-    message.className = "notice notice-warning";
-  } finally {
     button.disabled = false;
   }
 }
@@ -1872,7 +1859,7 @@ async function saveAdminPlans(event) {
     return;
   }
   if (!await loadAdminData()) return;
-  showAdminMessage("Plan saved as a new version. Existing accepted subscription prices are unchanged; checkout remains disabled.");
+  showAdminMessage("Plan saved as a new version. Existing subscriptions retain their accepted price.");
 }
 
 async function saveNewAdminPlan(event) {
@@ -1980,7 +1967,6 @@ async function initialize() {
   $("#login-form").addEventListener("submit", submitLogin);
   $("#initial-admin-form").addEventListener("submit", submitInitialAdmin);
   $("#activation-form").addEventListener("submit", submitActivation);
-  $("#activation-resend-form").addEventListener("submit", submitActivationResend);
   $("#public-checkout-form").addEventListener("submit", submitPublicCheckout);
   $("#billing-checkout-form").addEventListener("submit", submitBillingCheckout);
   $("#billing-refresh").addEventListener("click", loadBillingData);
