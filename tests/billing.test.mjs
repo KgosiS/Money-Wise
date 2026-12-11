@@ -149,6 +149,23 @@ test("Paystack plans must match the server price, currency, and interval", async
   );
 });
 
+test("Paystack failures include safe endpoint diagnostics without exposing credentials", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async () => Response.json({
+    status: false,
+    message: "Invalid key",
+  }, { status: 401 });
+  await assert.rejects(
+    verifyPaystackPlan("PLN_monthly", { amountMinor: 14900, intervalMonths: 1 }, envSecrets),
+    (cause) => {
+      assert.match(cause.message, /Paystack plan lookup failed \(HTTP 401\): Invalid key/);
+      assert.doesNotMatch(cause.message, new RegExp(envSecrets.PAYSTACK_SECRET_KEY));
+      return true;
+    },
+  );
+});
+
 test("customer registration hashes the password, creates a session, and keeps email explicitly unverified", async (t) => {
   const db = await migratedDatabase();
   t.after(() => db.close());

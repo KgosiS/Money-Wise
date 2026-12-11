@@ -2,6 +2,8 @@
 
 PIPWISE is a private GBP/USD research dashboard being prepared for a subscription-based, multi-user service. The dependency-free HTML, CSS and JavaScript frontend and Cloudflare Worker/D1 backend preserve per-user settings, reports, journal entries and manually entered news. PIPWISE does not place broker orders.
 
+The interface uses a consistent light theme and includes responsive public, account and research views. Cookie choices are stored in the browser; only the necessary sign-in session cookie is used, and no analytics or marketing scripts are installed.
+
 Local code implements customer-first registration, authenticated Paystack checkout, direct server-side payment verification, recurring billing and customer subscription controls. The checkout switches are prepared for public registration and checkout: `PIPWISE_CHECKOUT_ENABLED=true` is in Wrangler configuration, and migration `0004_customer_first_checkout.sql` enables the D1 setting. Actual checkout remains unavailable until valid Paystack credentials, production plan codes and the token-encryption key are configured. Every new account has a password-hashed credential and a secure session before checkout; payments are bound to that account's stored email and user ID. Email addresses are explicitly unverified because no email-delivery or verification service is used. A frontend redirect or webhook alone never grants access.
 
 ## Market data and history limits
@@ -26,7 +28,7 @@ These pricing pages were checked on 2026-12-09. Free-tier terms can change; rech
 .
 ├── index.html             Public product page, private login, dashboard and admin UI
 ├── script.js              UI, API client, chart drawing and journal
-├── styles.css             Responsive dark financial dashboard styles
+├── styles.css             Responsive light financial workspace styles
 ├── worker.mjs             Authentication, billing, BiQuote proxy and data validation
 ├── billing.mjs            Paystack and provider-token cryptography
 ├── analysis.mjs           OHLC validation, indicators, analysis and sizing
@@ -39,6 +41,7 @@ These pricing pages were checked on 2026-12-09. Free-tier terms can change; rech
     ├── analysis.test.mjs  Indicator, data validation and position-size tests
     ├── migration.test.mjs Legacy data preservation and admin bootstrap tests
     ├── billing.test.mjs   Registration, checkout, ownership and payment tests
+    ├── cookie-preferences.test.mjs Cookie consent persistence and validation tests
     └── worker.test.mjs    Authentication, routing and security-header tests
 ```
 

@@ -91,6 +91,11 @@ export async function verifyPaystackSignature(rawBody, signature, secret) {
 }
 
 async function paystackRequest(path, env, options = {}) {
+  const endpoint = path.startsWith("/plan/")
+    ? "plan lookup"
+    : path === "/transaction/initialize"
+      ? "checkout initialization"
+      : "payment request";
   const response = await fetch(new URL(path, PAYSTACK_API), {
     method: options.method ?? "GET",
     headers: {
@@ -104,10 +109,13 @@ async function paystackRequest(path, env, options = {}) {
   try {
     result = await response.json();
   } catch {
-    throw new Error("The payment provider returned an unreadable response.");
+    throw new Error(`Paystack ${endpoint} returned an unreadable response (HTTP ${response.status}).`);
   }
   if (!response.ok || result?.status !== true || !result.data) {
-    throw new Error("The payment provider could not complete the request.");
+    const detail = typeof result?.message === "string"
+      ? result.message.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 160)
+      : "Unrecognized provider response";
+    throw new Error(`Paystack ${endpoint} failed (HTTP ${response.status}): ${detail}`);
   }
   return result.data;
 }

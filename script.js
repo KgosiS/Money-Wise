@@ -1,4 +1,8 @@
 import { calculatePositionRisk, southAfricaDate } from "./analysis.mjs";
+import {
+  readCookiePreferences,
+  writeCookiePreferences,
+} from "./cookie-preferences.mjs";
 
 const API = "/api";
 const DEFAULT_SETTINGS = {
@@ -36,6 +40,9 @@ const state = {
   loading: false,
   streamConnected: false,
   selectedPlanKey: null,
+  checkoutCustomerReady: false,
+  checkoutCustomerId: null,
+  checkoutLoginMode: false,
 };
 let toastTimer;
 let marketRefreshPromise;
@@ -139,6 +146,43 @@ function showToast(message) {
   toastTimer = setTimeout(() => toast.classList.add("hidden"), 4200);
 }
 
+function openCookiePreferences() {
+  $("#cookie-banner").classList.remove("hidden");
+  $("#cookie-preference-details").classList.remove("hidden");
+  $("#cookie-manage-button").classList.add("hidden");
+  $("#cookie-manage-button").setAttribute("aria-expanded", "true");
+  $("#cookie-save-button").classList.remove("hidden");
+  $("#cookie-save-button").focus();
+}
+
+function saveCookiePreferences(choice) {
+  try {
+    writeCookiePreferences(localStorage, choice);
+  } catch {
+    showToast("Your preference applies for this visit only because browser storage is unavailable.");
+  }
+  $("#cookie-banner").classList.add("hidden");
+}
+
+function initializeCookiePreferences() {
+  $("#cookie-manage-button").addEventListener("click", openCookiePreferences);
+  $("#cookie-preferences-button").addEventListener("click", openCookiePreferences);
+  $("#cookie-preferences-app-button").addEventListener("click", openCookiePreferences);
+  $("#cookie-accept-button").addEventListener("click", () => saveCookiePreferences("all"));
+  $("#cookie-reject-button").addEventListener("click", () => saveCookiePreferences("necessary"));
+  $("#cookie-save-button").addEventListener("click", () => saveCookiePreferences("necessary"));
+
+  let saved;
+  try {
+    saved = readCookiePreferences(localStorage);
+  } catch {
+    showToast("Cookie preferences could not be loaded. Necessary sign-in cookies still work.");
+  }
+  if (saved) return;
+
+  $("#cookie-banner").classList.remove("hidden");
+}
+
 function formatPrice(value) {
   return Number.isFinite(Number(value)) && Number(value) > 0 ? priceFormat.format(Number(value)) : "—";
 }
@@ -221,6 +265,30 @@ function forexSessionOpen(now = new Date()) {
   return weekday !== "Sat" && !(weekday === "Sun" && hour < 17) && !(weekday === "Fri" && hour >= 17);
 }
 
+function syncNavigationAccessibility() {
+  const sidebar = $("#sidebar");
+  const isMobile = window.matchMedia("(max-width: 760px)").matches;
+  if (!isMobile) sidebar.classList.remove("open");
+  const isOpen = isMobile && sidebar.classList.contains("open");
+  sidebar.inert = isMobile && !isOpen;
+  if (isMobile) sidebar.setAttribute("aria-hidden", String(!isOpen));
+  else sidebar.removeAttribute("aria-hidden");
+  $("#sidebar-backdrop").classList.toggle("hidden", !isOpen);
+  $("#menu-button").setAttribute("aria-expanded", String(isOpen));
+  $("#menu-button").setAttribute("aria-label", isOpen ? "Close navigation" : "Open navigation");
+}
+
+function closeMobileNavigation(restoreFocus = false) {
+  $("#sidebar").classList.remove("open");
+  syncNavigationAccessibility();
+  if (restoreFocus) $("#menu-button").focus();
+}
+
+function toggleMobileNavigation() {
+  $("#sidebar").classList.toggle("open");
+  syncNavigationAccessibility();
+}
+
 function navigate(page) {
   if (!pageTitles[page]) page = "dashboard";
   if (page === "admin" && state.user?.role !== "admin") page = "dashboard";
@@ -228,7 +296,12 @@ function navigate(page) {
   $$(".page").forEach((section) => section.classList.toggle("active", section.id === `page-${page}`));
   $$(".nav-link[data-page]").forEach((button) => button.classList.toggle("active", button.dataset.page === page));
   $("#page-title").textContent = pageTitles[page];
-  $("#sidebar").classList.remove("open");
+  closeMobileNavigation();
+  const heading = $(`#page-${page} h1`);
+  if (heading) {
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
   if (location.hash !== `#${page}`) history.replaceState(null, "", `#${page}`);
   if (page === "chart") requestAnimationFrame(drawCharts);
   if (page === "admin") loadAdminData();
@@ -848,10 +921,10 @@ function drawCandlestick(canvas, candles) {
   const max = high + padding;
   const y = (price) => margin.top + (max - price) / (max - min) * plotHeight;
 
-  context.strokeStyle = "#253447";
+  context.strokeStyle = "#e5eaf1";
   context.lineWidth = 1;
-  context.fillStyle = "#71829a";
-  context.font = "9px system-ui, sans-serif";
+  context.fillStyle = "#64748b";
+  context.font = "11px system-ui, sans-serif";
   context.textAlign = "left";
   for (let index = 0; index <= 4; index += 1) {
     const price = max - (max - min) * index / 4;
@@ -870,8 +943,8 @@ function drawCandlestick(canvas, candles) {
     const close = Number(candle.close);
     const bullish = close >= open;
     const forming = candle.forming === true;
-    context.strokeStyle = bullish ? "#41c796" : "#ef7379";
-    context.fillStyle = bullish ? "#41c796" : "#ef7379";
+    context.strokeStyle = bullish ? "#138a62" : "#d94848";
+    context.fillStyle = bullish ? "#138a62" : "#d94848";
     context.lineWidth = 1;
     context.setLineDash(forming ? [2, 2] : []);
     context.beginPath();
@@ -892,7 +965,7 @@ function drawCandlestick(canvas, candles) {
   const last = visible.at(-1);
   const lastY = y(Number(last.close));
   context.setLineDash([3, 3]);
-  context.strokeStyle = "#6685aa";
+  context.strokeStyle = "#2457d6";
   context.beginPath();
   context.moveTo(margin.left, lastY);
   context.lineTo(width - margin.right + 5, lastY);
@@ -900,7 +973,7 @@ function drawCandlestick(canvas, candles) {
   context.setLineDash([]);
   const firstTime = new Date(visible[0].timestamp);
   const lastTime = new Date(last.timestamp);
-  context.fillStyle = "#71829a";
+  context.fillStyle = "#64748b";
   context.textAlign = "left";
   context.fillText(new Intl.DateTimeFormat("en-ZA", {
     timeZone: "Africa/Johannesburg", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit",
@@ -1325,7 +1398,7 @@ function renderPublicPlans(plans) {
       $("#public-checkout-form").classList.remove("hidden");
       $("#public-checkout-submit").disabled = !plan.checkoutEnabled;
       $("#public-checkout-submit").textContent = plan.checkoutEnabled
-        ? `Continue to ${plan.name} checkout`
+        ? state.checkoutLoginMode ? "Sign in and continue to checkout" : `Continue to ${plan.name} checkout`
         : "Checkout unavailable";
       const message = $("#public-checkout-message");
       if (plan.checkoutEnabled) {
@@ -1395,17 +1468,50 @@ async function submitPublicCheckout(event) {
     return;
   }
   button.disabled = true;
-  button.textContent = "Creating account…";
-  let registration;
   try {
-    registration = await api("/auth/register", {
-      method: "POST",
-      body: JSON.stringify({
-        email: form.elements.email.value,
-        password: form.elements.password.value,
-      }),
-    });
-    form.elements.password.value = "";
+    if (!state.checkoutCustomerReady) {
+      let customer;
+      if (state.checkoutLoginMode) {
+        button.textContent = "Signing in…";
+        const login = await api("/auth/login", {
+          method: "POST",
+          body: JSON.stringify({
+            username: form.elements.email.value,
+            password: form.elements.password.value,
+          }),
+        });
+        customer = login.user;
+        if (customer.role !== "customer") {
+          throw new Error("Use a customer account to continue to checkout.");
+        }
+      } else {
+        button.textContent = "Creating account…";
+        const registration = await api("/auth/register", {
+          method: "POST",
+          body: JSON.stringify({
+            email: form.elements.email.value,
+            password: form.elements.password.value,
+          }),
+        });
+        customer = registration.user;
+      }
+      state.checkoutCustomerReady = true;
+      state.checkoutCustomerId = customer.id;
+      state.checkoutLoginMode = false;
+      form.elements.password.value = "";
+      form.elements.password.required = false;
+      form.elements.password.closest("label").classList.add("hidden");
+      form.elements.email.value = customer.email;
+      form.elements.email.readOnly = true;
+      $("#public-checkout-password-label").textContent = "Password";
+      $("#public-checkout-message").textContent = "Your account is ready. Preparing checkout for this account…";
+      $("#public-checkout-message").className = "notice notice-info";
+    } else {
+      const { user } = await api("/auth/me");
+      if (user.id !== state.checkoutCustomerId) {
+        throw new Error("Sign in with the account created for this checkout before retrying.");
+      }
+    }
     button.textContent = "Preparing secure checkout…";
     const checkout = await api("/billing/checkout", {
       method: "POST",
@@ -1417,16 +1523,24 @@ async function submitPublicCheckout(event) {
     });
     window.location.assign(checkout.checkoutUrl);
   } catch (cause) {
-    if (registration) {
-      form.reset();
-      showApplication(registration.user);
-      showToast(`Your account was created, but checkout could not start: ${cause.message}`);
-      return;
+    const message = $("#public-checkout-message");
+    message.textContent = state.checkoutCustomerReady
+      ? `Your account is ready, but checkout could not start: ${cause.message} You can retry without registering again.`
+      : cause.message;
+    message.className = "notice notice-warning";
+    button.disabled = !state.publicPlans?.some(
+      (plan) => plan.planKey === state.selectedPlanKey && plan.checkoutEnabled,
+    );
+    button.textContent = state.checkoutCustomerReady
+      ? "Retry secure checkout"
+      : state.checkoutLoginMode ? "Sign in and continue to checkout" : "Continue to checkout";
+    if (!state.checkoutCustomerReady && !state.checkoutLoginMode && cause.status === 409) {
+      state.checkoutLoginMode = true;
+      form.elements.password.autocomplete = "current-password";
+      $("#public-checkout-password-label").textContent = "Password";
+      message.textContent = "An account already exists for this email. Enter its password to sign in and continue to checkout.";
+      button.textContent = "Sign in and continue to checkout";
     }
-    $("#public-checkout-message").textContent = cause.message;
-    $("#public-checkout-message").className = "notice notice-warning";
-    button.disabled = !state.publicPlans?.some((plan) => plan.planKey === state.selectedPlanKey && plan.checkoutEnabled);
-    button.textContent = "Continue to checkout";
   }
 }
 
@@ -1939,6 +2053,9 @@ async function logout() {
     showToast(`Could not confirm server logout: ${cause.message}`);
   }
   state.user = null;
+  state.checkoutCustomerReady = false;
+  state.checkoutCustomerId = null;
+  state.checkoutLoginMode = false;
   state.market = null;
   state.analysis = null;
   history.replaceState(null, "", location.pathname);
@@ -1946,11 +2063,16 @@ async function logout() {
 }
 
 async function initialize() {
+  initializeCookiePreferences();
   $("#today-label").textContent = todayLabel();
   $("#analysis-date").textContent = todayLabel();
   displaySession();
   setInterval(displaySession, 30_000);
-  window.addEventListener("resize", () => requestAnimationFrame(drawCharts));
+  window.addEventListener("resize", () => {
+    syncNavigationAccessibility();
+    requestAnimationFrame(drawCharts);
+  });
+  syncNavigationAccessibility();
   window.addEventListener("hashchange", () => {
     if (state.user) navigate(location.hash.slice(1));
   });
@@ -2010,7 +2132,11 @@ async function initialize() {
     }
   }, 30_000);
   $("#logout-button").addEventListener("click", logout);
-  $("#menu-button").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
+  $("#menu-button").addEventListener("click", toggleMobileNavigation);
+  $("#sidebar-backdrop").addEventListener("click", () => closeMobileNavigation(true));
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && $("#sidebar").classList.contains("open")) closeMobileNavigation(true);
+  });
   $("#settings-form").addEventListener("submit", submitSettings);
   $("#calculator-form").addEventListener("input", calculateRiskForm);
   $("#calculator-form").addEventListener("submit", submitCalculator);

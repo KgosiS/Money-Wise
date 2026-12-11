@@ -7,10 +7,24 @@ const read = (path) => readFile(new URL(path, root));
 
 test("private app metadata and public social preview are configured", async () => {
   const html = (await read("index.html")).toString();
+  const script = (await read("script.js")).toString();
+  const cookiePreferences = (await read("cookie-preferences.mjs")).toString();
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => id);
+  assert.equal(new Set(ids).size, ids.length, "HTML ids should be unique");
   assert.match(html, /<html lang="en">/);
-  assert.match(html, /<title>PIPWISE \| Private GBP\/USD Forex Research &amp; Analysis<\/title>/);
+  assert.match(html, /<title>PIPWISE \| GBP\/USD Research &amp; Risk Planning<\/title>/);
   assert.match(html, /<meta name="robots" content="noindex, nofollow/);
-  assert.match(html, /<meta name="color-scheme" content="dark">/);
+  assert.match(html, /<meta name="color-scheme" content="light">/);
+  assert.match(html, /<meta name="theme-color" content="#F6F8FB">/);
+  assert.match(html, /id="cookie-accept-button"[^>]*>Accept all cookies<\/button>/);
+  assert.match(html, /id="cookie-reject-button"[^>]*>Reject optional<\/button>/);
+  assert.match(html, /id="cookie-preferences-button"[^>]*>Cookie preferences<\/button>/);
+  assert.match(html, /No analytics or marketing cookies are currently used/);
+  assert.match(html, /id="cookie-preferences-app-button"[^>]*>Cookie preferences<\/button>/);
+  assert.match(script, /writeCookiePreferences\(localStorage, choice\)/);
+  assert.match(cookiePreferences, /analytics: false/);
+  assert.match(cookiePreferences, /marketing: false/);
+  assert.doesNotMatch(html, /<script\b[^>]*src="https?:\/\//i);
   const description = html.match(/<meta name="description" content="([^"]+)">/)?.[1];
   assert.ok(description && description.length <= 160, "search description should be concise");
   for (const property of ["og:type", "og:site_name", "og:title", "og:description", "og:url", "og:image", "og:image:alt", "og:locale"]) {
@@ -27,7 +41,8 @@ test("private app metadata and public social preview are configured", async () =
 
   const manifest = JSON.parse((await read("site.webmanifest")).toString());
   assert.equal(manifest.name, "PIPWISE");
-  assert.equal(manifest.theme_color, "#0a101c");
+  assert.equal(manifest.theme_color, "#F6F8FB");
+  assert.equal(manifest.background_color, "#F6F8FB");
   assert.deepEqual(manifest.icons.map(({ sizes }) => sizes), ["192x192", "512x512"]);
 });
 
