@@ -50,6 +50,8 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const money = new Intl.NumberFormat("en-ZA", { style: "currency", currency: "ZAR", minimumFractionDigits: 2 });
 const priceFormat = new Intl.NumberFormat("en-GB", { minimumFractionDigits: 5, maximumFractionDigits: 5 });
 const wholeNumber = new Intl.NumberFormat("en-ZA", { maximumFractionDigits: 0 });
+const PAYMENT_STATUS_POLL_INTERVAL_MS = 3000;
+const PAYMENT_STATUS_POLL_TIMEOUT_MS = 90_000;
 
 async function api(path, options = {}) {
   const response = await fetch(`${API}${path}`, {
@@ -1409,16 +1411,40 @@ async function handlePaymentReturn(reference) {
   const status = $("#public-status");
   status.textContent = "Checking payment with the provider. A browser redirect alone does not activate an account.";
   try {
-    const result = await api("/billing/confirm", {
+    let result = await api("/billing/confirm", {
       method: "POST",
       body: JSON.stringify({ reference }),
     });
     if (result.status === "pending") {
-      status.textContent = "Payment is not verified yet. This page will not grant access until the provider confirms it.";
+      status.textContent = "Payment is still processing. Waiting for the verified provider update…";
+      const deadline = Date.now() + PAYMENT_STATUS_POLL_TIMEOUT_MS;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, PAYMENT_STATUS_POLL_INTERVAL_MS));
+        result = await api("/billing/status", {
+          method: "POST",
+          body: JSON.stringify({ reference }),
+        });
+        if (result.status !== "pending") break;
+      }
+    }
+    if (result.status === "pending") {
+      status.textContent = "Payment is still processing. Do not pay again; this page will not grant access until payment is verified. You can refresh to check again.";
       return;
     }
     if (result.status === "activation_email_sent") {
       status.textContent = "Payment verified. Check the email used at checkout for your single-use account activation link.";
+      return;
+    }
+    if (result.status === "activation_email_failed") {
+      status.textContent = "Payment was verified, but the activation email could not be delivered. Use the activation resend form or contact support.";
+      return;
+    }
+    if (result.status === "failed") {
+      status.textContent = "The payment provider reports that this payment failed. No account access was granted.";
+      return;
+    }
+    if (result.status === "refunded" || result.status === "disputed") {
+      status.textContent = `The payment status is ${result.status}. No account access was granted. Contact support if you need help.`;
       return;
     }
     const { user } = await api("/auth/me");

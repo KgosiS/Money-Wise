@@ -1170,6 +1170,31 @@ async function expireSubscriptions(env) {
   }
 }
 
+async function checkoutStatus(request, env) {
+  if (request.method !== "POST") return error("Method not allowed.", 405);
+  if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
+  let body;
+  try { body = await readJson(request); } catch (cause) { return error(cause.message); }
+  if (!isRecord(body) || typeof body.reference !== "string" ||
+      !/^pipwise-[a-f0-9-]{36}$/.test(body.reference)) return error("Payment reference is invalid.");
+
+  const payment = await env.DB.prepare(
+    `SELECT p.status, p.verified_at, p.user_id, i.email_status
+     FROM payment_records p
+     LEFT JOIN activation_invitations i ON i.payment_reference = p.provider_reference
+     WHERE p.provider = 'paystack' AND p.provider_reference = ?`
+  ).bind(body.reference).first();
+  if (!payment) return error("Payment reference was not found.", 404);
+
+  if (["successful", "partially_refunded"].includes(payment.status) && payment.verified_at) {
+    if (payment.user_id != null) return json({ status: "verified" });
+    if (payment.email_status === "sent") return json({ status: "activation_email_sent" });
+    if (payment.email_status === "failed") return json({ status: "activation_email_failed" });
+    return json({ status: "pending" });
+  }
+  return json({ status: payment.status });
+}
+
 async function confirmCheckout(request, env) {
   if (request.method !== "POST") return error("Method not allowed.", 405);
   if (!sameOrigin(request)) return error("Request origin was not accepted.", 403);
@@ -2176,6 +2201,9 @@ async function route(request, env) {
   }
   if (path === "/api/billing/confirm" && request.method === "POST") {
     return await confirmCheckout(request, env);
+  }
+  if (path === "/api/billing/status" && request.method === "POST") {
+    return await checkoutStatus(request, env);
   }
   if (path === "/api/auth/activate" && request.method === "POST") {
     return await activateAccount(request, env);

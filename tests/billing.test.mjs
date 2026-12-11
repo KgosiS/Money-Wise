@@ -526,12 +526,28 @@ test("verified Paystack payment sends one activation link and atomically activat
     body: payload,
   }), { DB: createD1(db), ...envSecrets });
 
+  const pendingStatus = await worker.fetch(new Request("https://pipwise.example/api/billing/status", {
+    method: "POST",
+    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    body: JSON.stringify({ reference }),
+  }), { DB: createD1(db), ...envSecrets });
+  assert.equal(pendingStatus.status, 200);
+  assert.deepEqual(await pendingStatus.json(), { status: "pending" });
+
   const response = await request();
   assert.equal(response.status, 200);
   assert.equal(db.prepare("SELECT status FROM subscriptions WHERE id = ?").get(subscriptionId).status, "pending_activation");
   assert.equal(db.prepare("SELECT status FROM payment_records WHERE provider_reference = ?").get(reference).status, "successful");
   assert.equal(db.prepare("SELECT email_status FROM activation_invitations WHERE payment_reference = ?").get(reference).email_status, "sent");
   assert.equal(emailCalls, 1);
+
+  const statusResponse = await worker.fetch(new Request("https://pipwise.example/api/billing/status", {
+    method: "POST",
+    headers: { origin: "https://pipwise.example", "content-type": "application/json" },
+    body: JSON.stringify({ reference }),
+  }), { DB: createD1(db), ...envSecrets });
+  assert.equal(statusResponse.status, 200);
+  assert.deepEqual(await statusResponse.json(), { status: "activation_email_sent" });
 
   const duplicate = await request();
   assert.equal(duplicate.status, 200);

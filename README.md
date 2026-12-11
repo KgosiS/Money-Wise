@@ -69,7 +69,7 @@ The code expects all of the following before checkout can open:
 - Monthly and annual prices are fixed server-side at ZAR 149.00 and ZAR 1,490.00. Other plan keys may be saved as disabled drafts but cannot be published or purchased. Hosted Paystack redirect checkout does not require a browser public key.
 - `PIPWISE_TOKEN_ENCRYPTION_KEY` must decode from base64 to exactly 32 random bytes. Generate it on a trusted machine with `openssl rand -base64 32`; put the result directly into the Worker secret configuration, not chat, source control, or a local project file. Losing or rotating this key prevents decryption of stored provider subscription tokens.
 - Set `PIPWISE_CHECKOUT_ENABLED=true` only after all prerequisites are met. Separately, an administrator must enable the D1 `checkout_enabled` setting. Both server-side gates must be open; hiding checkout in the frontend is not an access control.
-- Configure Paystack's webhook URL as `https://<deployed-host>/api/payments/paystack/webhook`. Keep checkout disabled until the webhook and verification flow have been exercised in the provider's test environment.
+- Configure Paystack's webhook URL as `https://<deployed-host>/api/payments/paystack/webhook`. For sandbox testing, use Paystack test-mode keys and plan codes, and exercise the complete flow before any production launch. After checkout returns, the page checks the provider once, then polls the local verified payment record while Paystack's signed webhook completes; browser redirects alone never activate an account.
 
 Do not add secrets to `wrangler.toml`, source files, build variables exposed to the browser, or GitHub. No production configuration has been changed as part of this implementation.
 
