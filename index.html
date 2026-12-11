@@ -108,7 +108,7 @@
       <div class="public-steps">
         <article><span>01</span><div><h3>Choose a plan</h3><p>Monthly and annual ZAR prices are displayed. Additional plan intervals may be published as configured.</p></div></article>
         <article><span>02</span><div><h3>Pay through verified checkout</h3><p>Checkout remains disabled until South African card billing and provider requirements are confirmed.</p></div></article>
-        <article><span>03</span><div><h3>Activate your account</h3><p>Planned: a verified payment will unlock a single-use account invitation. No free customer signup is offered.</p></div></article>
+        <article><span>03</span><div><h3>Activate your account</h3><p>A verified payment unlocks a single-use activation invitation sent to the checkout email. No free customer signup is offered.</p></div></article>
       </div>
     </section>
 
@@ -121,8 +121,22 @@
       <div id="public-plan-grid" class="public-plan-grid" aria-live="polite">
         <p class="public-plan-notice">Loading current plan information…</p>
       </div>
+      <form id="public-checkout-form" class="panel public-checkout hidden">
+        <div class="section-heading"><div><p class="eyebrow">SECURE HOSTED CHECKOUT</p><h2 id="public-selected-plan">Choose a plan above</h2></div></div>
+        <label>Email for payment and account activation<input name="email" type="email" maxlength="254" autocomplete="email" required></label>
+        <label class="admin-checkbox"><input name="acceptedTerms" type="checkbox" required>I have read and accept the service terms.</label>
+        <label class="admin-checkbox"><input name="acceptedRisk" type="checkbox" required>I have read and accept the forex risk disclosure.</label>
+        <p id="public-checkout-message" class="notice hidden" role="status"></p>
+        <button id="public-checkout-submit" class="button button-primary" type="submit" disabled>Checkout unavailable</button>
+      </form>
       <p id="public-annual-savings" class="public-plan-savings hidden"></p>
-      <p class="public-plan-notice">Checkout, renewals, payment collection and customer activation are disabled. No payment will be requested from this page.</p>
+      <p id="public-checkout-availability" class="public-plan-notice">Checkout, renewals, payment collection and customer activation are disabled. No payment will be requested from this page.</p>
+      <form id="activation-resend-form" class="panel public-checkout">
+        <div class="section-heading"><div><p class="eyebrow">ACCOUNT ACTIVATION</p><h2>Paid but still need an activation email?</h2></div></div>
+        <label>Email used at checkout<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+        <button class="button button-secondary" type="submit">Resend activation instructions</button>
+        <p id="activation-resend-message" class="notice hidden" role="status"></p>
+      </form>
     </section>
 
     <section class="public-section public-section-alt" id="security">
@@ -141,7 +155,7 @@
       <div class="public-section-heading"><p class="eyebrow">QUESTIONS</p><h2>Frequently asked</h2></div>
       <div class="public-faq">
         <details><summary>Can I create an account for free?</summary><p>No. There is no public customer registration or free trial. Enrollment is closed until verified paid checkout is configured.</p></details>
-        <details><summary>Which payment methods are available?</summary><p>None. A payment provider has not been selected because South African merchant eligibility, recurring billing and fees still require verification. Checkout is disabled.</p></details>
+        <details><summary>Which payment methods are available?</summary><p>Paystack hosted checkout is integrated, but checkout remains unavailable until merchant eligibility, recurring billing and fees are verified and the production configuration is explicitly enabled.</p></details>
         <details><summary>Does PIPWISE place trades or guarantee outcomes?</summary><p>No. It is a research and journaling workspace; it does not connect to a broker for order execution and makes no profit or performance guarantees.</p></details>
         <details><summary>How do I cancel or request a refund?</summary><p>Cancellation and refund terms are pending configuration and South African legal review. Sales will not open before those terms are published.</p></details>
       </div>
@@ -228,6 +242,22 @@
     </div>
   </section>
 
+  <section id="activation-screen" class="auth-screen hidden">
+    <div class="auth-panel">
+      <a class="brand brand-auth" href="/" aria-label="PIPWISE home">
+        <span class="brand-mark">P</span><span>PIPWISE <small>PRIVATE MARKET RESEARCH</small></span>
+      </a>
+      <div class="auth-heading"><p class="eyebrow">PAYMENT VERIFIED</p><h1>Activate your<br><span>private account.</span></h1><p>Choose your sign-in name and password.</p></div>
+      <form id="activation-form" class="auth-form">
+        <input name="token" type="hidden">
+        <label>Username<input name="username" autocomplete="username" required minlength="3" maxlength="64" pattern="[A-Za-z0-9._-]+"></label>
+        <label>Password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label>
+        <button class="button button-primary button-wide" type="submit">Activate account</button>
+      </form>
+      <p id="activation-message" class="notice hidden" role="status"></p>
+    </div>
+  </section>
+
   <div id="application" class="application hidden">
     <aside class="sidebar" id="sidebar">
       <a class="brand" href="#dashboard" data-page="dashboard" aria-label="PIPWISE dashboard">
@@ -242,6 +272,7 @@
         <button class="nav-link" data-page="calculator"><span class="nav-icon">04</span>Risk calculator</button>
         <button class="nav-link" data-page="journal"><span class="nav-icon">05</span>Trade journal</button>
         <button class="nav-link" data-page="history"><span class="nav-icon">06</span>Report history</button>
+        <button class="nav-link" data-page="billing"><span class="nav-icon">08</span>Subscription</button>
       </nav>
       <div class="sidebar-bottom">
         <button class="nav-link admin-only hidden" data-page="admin"><span class="nav-icon">AD</span>Administration</button>
@@ -424,6 +455,36 @@
             <div class="setup-steps"><strong>Private account recovery</strong><p>Password recovery uses the administrator-only reset endpoint because no email-delivery service is configured. Keep the Worker setup secret private; follow the README's reset command from your own machine.</p></div>
           </section>
           <div id="settings-message" class="notice hidden" role="status"></div>
+        </section>
+
+        <section class="page" id="page-billing" aria-labelledby="billing-title">
+          <div class="page-heading"><div><p class="eyebrow">SUBSCRIPTION MANAGEMENT</p><h1 id="billing-title">Billing</h1><p class="subheading">Verified payments control subscription access. Browser redirects never activate an account.</p></div><button id="billing-refresh" class="button button-secondary" type="button">Refresh</button></div>
+          <div id="billing-message" class="notice hidden" role="status"></div>
+          <section class="panel settings-section">
+            <div class="section-heading"><div><p class="eyebrow">CURRENT PLAN</p><h2 id="billing-plan-name">No subscription</h2></div><span id="billing-status" class="subtle-tag">—</span></div>
+            <div class="report-level-grid">
+              <div><span>Billing interval</span><strong id="billing-interval">—</strong></div>
+              <div><span>Amount paid</span><strong id="billing-amount">—</strong></div>
+              <div><span>Period started</span><strong id="billing-period-start">—</strong></div>
+              <div><span>Period ends / next renewal</span><strong id="billing-period-end">—</strong></div>
+              <div><span>Cancellation</span><strong id="billing-cancellation">—</strong></div>
+            </div>
+            <div class="public-actions">
+              <button id="billing-cancel" class="button button-secondary" type="button" disabled>Cancel renewal</button>
+              <button id="billing-reactivate" class="button button-secondary" type="button" disabled>Reactivate renewal</button>
+            </div>
+          </section>
+          <form id="billing-checkout-form" class="panel public-checkout">
+            <div class="section-heading"><div><p class="eyebrow">RENEW OR CHANGE PLAN</p><h2>Choose a plan</h2></div></div>
+            <label>Plan<select name="planKey" required><option value="monthly">Monthly · R149.00 per month</option><option value="annual">Annual · R1,490.00 per year</option></select></label>
+            <label class="admin-checkbox"><input name="acceptedTerms" type="checkbox" required>I have read and accept the service terms.</label>
+            <label class="admin-checkbox"><input name="acceptedRisk" type="checkbox" required>I have read and accept the forex risk disclosure.</label>
+            <button id="billing-checkout-submit" class="button button-primary" type="submit" disabled>Checkout unavailable</button>
+          </form>
+          <section class="panel table-panel">
+            <div class="section-heading"><div><p class="eyebrow">PAYMENT HISTORY</p><h2>Payments</h2></div></div>
+            <div class="table-scroll"><table><thead><tr><th>Reference</th><th>Plan</th><th>Amount</th><th>Status</th><th>Created</th><th>Verified</th></tr></thead><tbody id="billing-payments-body"><tr><td colspan="6" class="empty-cell">No payments loaded.</td></tr></tbody></table></div>
+          </section>
         </section>
 
         <section class="page" id="page-admin" aria-labelledby="admin-title">

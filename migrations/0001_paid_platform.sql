@@ -1,3 +1,4 @@
+-- Apply only through Wrangler's D1 migration workflow; do not paste into the dashboard SQL Console.
 CREATE TABLE _pipwise_paid_platform_precondition (
   ok INTEGER NOT NULL CHECK (ok = 1)
 );
@@ -10,6 +11,7 @@ SELECT CASE WHEN
   (SELECT COUNT(*) FROM pragma_table_info('users')
     WHERE name IN ('email', 'role', 'status', 'terms_version', 'terms_accepted_at',
       'risk_disclosure_version', 'risk_disclosure_accepted_at')) = 0
+  AND (SELECT COUNT(*) FROM pragma_table_info('users') WHERE pk > 0) = 1
   AND (SELECT COUNT(*) FROM pragma_table_info('users')
     WHERE name = 'id' AND upper(type) = 'INTEGER' AND pk = 1) = 1
   AND (SELECT COUNT(*) FROM users) = 1

@@ -282,6 +282,24 @@ test("migration preconditions fail closed for object-name conflicts and an unexp
     }
   }
 
+  const interruptedDb = new DatabaseSync(":memory:");
+  try {
+    interruptedDb.exec(schemaSql);
+    interruptedDb.prepare(
+      "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES ('kgosi_fx', 'hash', 'salt', '2026-01-01')"
+    ).run();
+    interruptedDb.exec(
+      "CREATE TABLE _pipwise_paid_platform_precondition (ok INTEGER NOT NULL CHECK (ok = 1))"
+    );
+    assert.throws(() => interruptedDb.exec(migrationSql), /already exists/);
+    assert.equal(
+      interruptedDb.prepare("SELECT COUNT(*) AS count FROM pragma_table_info('users') WHERE name = 'role'").get().count,
+      0,
+    );
+  } finally {
+    interruptedDb.close();
+  }
+
   const db = new DatabaseSync(":memory:");
   try {
     db.exec(`
@@ -305,6 +323,74 @@ test("migration preconditions fail closed for object-name conflicts and an unexp
         throw cause;
       }
     }, /CHECK constraint failed/, "users.id must be INTEGER PRIMARY KEY");
+  } finally {
+    db.close();
+  }
+
+  const compositeDb = new DatabaseSync(":memory:");
+  try {
+    compositeDb.exec(`
+      CREATE TABLE users (
+        id INTEGER NOT NULL,
+        username TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        password_salt TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (id, username)
+      );
+      CREATE UNIQUE INDEX idx_only_one_private_user ON users ((1));
+      INSERT INTO users VALUES (1, 'kgosi_fx', 'hash', 'salt', '2026-01-01');
+    `);
+    assert.throws(() => {
+      compositeDb.exec("BEGIN");
+      try {
+        compositeDb.exec(migrationSql);
+        compositeDb.exec("COMMIT");
+      } catch (cause) {
+        compositeDb.exec("ROLLBACK");
+        throw cause;
+      }
+    }, /CHECK constraint failed/, "users.id must be the sole INTEGER PRIMARY KEY");
+    assert.equal(
+      compositeDb.prepare(
+        "SELECT COUNT(*) AS count FROM pragma_table_info('users') WHERE name = 'role'"
+      ).get().count,
+      0,
+    );
+  } finally {
+    compositeDb.close();
+  }
+});
+
+test("billing lifecycle migration extends paid-platform tables without weakening constraints", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(await readFile(new URL("../schema.sql", import.meta.url), "utf8"));
+    db.prepare(
+      "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES ('kgosi_fx', 'hash', 'salt', '2026-01-01')"
+    ).run();
+    db.exec(await readFile(new URL("../migrations/0001_paid_platform.sql", import.meta.url), "utf8"));
+    db.exec(await readFile(new URL("../migrations/0002_paystack_billing.sql", import.meta.url), "utf8"));
+    db.exec(await readFile(new URL("../migrations/0003_subscription_lifecycle.sql", import.meta.url), "utf8"));
+
+    assert.deepEqual(
+      db.prepare("SELECT name FROM pragma_table_info('payment_records') WHERE name LIKE 'checkout_%' ORDER BY name")
+        .all().map(({ name }) => name),
+      ["checkout_expires_at", "checkout_last_checked_at", "checkout_url"],
+    );
+    assert.equal(
+      db.prepare("SELECT COUNT(*) AS count FROM pragma_table_info('payment_records') WHERE name = 'activation_origin'").get().count,
+      1,
+    );
+    assert.ok(db.prepare("PRAGMA foreign_key_list(payment_refunds)").all()
+      .some((key) => key.table === "payment_records" &&
+        key.from === "payment_reference" && key.to === "provider_reference"));
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+    assert.throws(() => db.prepare(
+      `INSERT INTO payment_refunds
+        (provider_refund_reference, payment_reference, amount_minor, currency, status, created_at, updated_at)
+       VALUES ('invalid-refund', 'missing-payment', 100, 'ZAR', 'processed', '2026-01-01', '2026-01-01')`
+    ).run(), /FOREIGN KEY constraint failed/);
   } finally {
     db.close();
   }

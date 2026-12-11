@@ -21,6 +21,7 @@ const pageTitles = {
   journal: "Trade journal",
   history: "Report history",
   settings: "Settings",
+  billing: "Subscription",
   admin: "Administration",
 };
 const state = {
@@ -34,6 +35,7 @@ const state = {
   timeframe: "M15",
   loading: false,
   streamConnected: false,
+  selectedPlanKey: null,
 };
 let toastTimer;
 let marketRefreshPromise;
@@ -74,6 +76,7 @@ async function api(path, options = {}) {
 function showAuth(message = "") {
   stopMarketStream();
   state.user = null;
+  $("#activation-screen").classList.add("hidden");
   $("#public-site").classList.add("hidden");
   $("#application").classList.add("hidden");
   $("#auth-screen").classList.remove("hidden");
@@ -92,6 +95,7 @@ function showLanding() {
   state.user = null;
   $("#application").classList.add("hidden");
   $("#auth-screen").classList.add("hidden");
+  $("#activation-screen").classList.add("hidden");
   $("#public-site").classList.remove("hidden");
   loadPublicDetails();
 }
@@ -108,8 +112,17 @@ function showApplication(user) {
   $$(".admin-only").forEach((item) => item.classList.toggle("hidden", user.role !== "admin"));
   $("#public-site").classList.add("hidden");
   $("#auth-screen").classList.add("hidden");
+  $("#activation-screen").classList.add("hidden");
   $("#application").classList.remove("hidden");
-  navigate(location.hash.slice(1) || "dashboard");
+  const restricted = user.role !== "admin" && !user.entitled;
+  $$(".nav-link[data-page]").forEach((item) => {
+    item.classList.toggle("hidden", restricted && item.dataset.page !== "billing");
+  });
+  navigate(restricted ? "billing" : location.hash.slice(1) || "dashboard");
+  if (restricted) {
+    stopMarketStream();
+    return;
+  }
   refreshAll();
   startMarketStream();
 }
@@ -207,6 +220,7 @@ function forexSessionOpen(now = new Date()) {
 function navigate(page) {
   if (!pageTitles[page]) page = "dashboard";
   if (page === "admin" && state.user?.role !== "admin") page = "dashboard";
+  if (state.user?.role !== "admin" && !state.user?.entitled) page = "billing";
   $$(".page").forEach((section) => section.classList.toggle("active", section.id === `page-${page}`));
   $$(".nav-link[data-page]").forEach((button) => button.classList.toggle("active", button.dataset.page === page));
   $("#page-title").textContent = pageTitles[page];
@@ -214,6 +228,7 @@ function navigate(page) {
   if (location.hash !== `#${page}`) history.replaceState(null, "", `#${page}`);
   if (page === "chart") requestAnimationFrame(drawCharts);
   if (page === "admin") loadAdminData();
+  if (page === "billing") loadBillingData();
 }
 
 function calculateForSettings(stopPips, quoteSpreadPips = null) {
@@ -1267,6 +1282,7 @@ function formatZarMinor(amountMinor) {
 function renderPublicPlans(plans) {
   const target = $("#public-plan-grid");
   target.replaceChildren();
+  state.publicPlans = plans;
   for (const plan of plans) {
     const article = document.createElement("article");
     article.className = "public-plan";
@@ -1297,8 +1313,17 @@ function renderPublicPlans(plans) {
     const checkout = document.createElement("button");
     checkout.className = `button ${plan.planKey === "annual" ? "button-primary" : "button-secondary"}`;
     checkout.type = "button";
-    checkout.disabled = true;
-    checkout.textContent = "Checkout unavailable";
+    checkout.disabled = !plan.checkoutEnabled;
+    checkout.textContent = plan.checkoutEnabled ? `Choose ${plan.name}` : "Checkout unavailable";
+    checkout.addEventListener("click", () => {
+      state.selectedPlanKey = plan.planKey;
+      $$(".public-plan").forEach((item) => item.classList.toggle("public-plan-selected", item === article));
+      $("#public-selected-plan").textContent = `${plan.name} · ${formatZarMinor(plan.amountMinor)} / ${interval}`;
+      $("#public-checkout-form").classList.remove("hidden");
+      $("#public-checkout-submit").disabled = false;
+      $("#public-checkout-submit").textContent = `Continue to ${plan.name} checkout`;
+      $("#public-checkout-message").classList.add("hidden");
+    });
     article.append(eyebrow, heading, price, description, features, checkout);
     target.append(article);
   }
@@ -1329,6 +1354,10 @@ async function loadPublicDetails() {
     const [plans, settings] = await Promise.all([api("/plans"), api("/site-config")]);
     renderPublicPlans(plans);
     $("#public-business-name").textContent = settings.business_name || "Operator identity will be published before enrollment opens.";
+    const checkoutReady = plans.some((plan) => plan.checkoutEnabled);
+    $("#public-checkout-availability").textContent = checkoutReady
+      ? "Payments are processed by Paystack. Account access is granted only after independent server-side verification."
+      : "Checkout, renewals, payment collection and customer activation are disabled. No payment will be requested from this page.";
     const contact = settings.support_contact ?? "";
     const target = $("#public-contact");
     target.replaceChildren();
@@ -1342,6 +1371,191 @@ async function loadPublicDetails() {
     target.append(link);
   } catch (cause) {
     $("#public-status").textContent = `Plan information is temporarily unavailable: ${cause.message}`;
+  }
+}
+
+async function submitPublicCheckout(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = $("#public-checkout-submit");
+  if (!state.selectedPlanKey) {
+    $("#public-checkout-message").textContent = "Choose a plan before continuing.";
+    $("#public-checkout-message").className = "notice notice-warning";
+    return;
+  }
+  button.disabled = true;
+  button.textContent = "Preparing secure checkout…";
+  try {
+    const checkout = await api("/billing/checkout", {
+      method: "POST",
+      body: JSON.stringify({
+        planKey: state.selectedPlanKey,
+        email: form.elements.email.value,
+        acceptedTerms: form.elements.acceptedTerms.checked,
+        acceptedRisk: form.elements.acceptedRisk.checked,
+      }),
+    });
+    window.location.assign(checkout.checkoutUrl);
+  } catch (cause) {
+    $("#public-checkout-message").textContent = cause.message;
+    $("#public-checkout-message").className = "notice notice-warning";
+    button.disabled = !state.publicPlans?.some((plan) => plan.planKey === state.selectedPlanKey && plan.checkoutEnabled);
+    button.textContent = "Continue to checkout";
+  }
+}
+
+async function handlePaymentReturn(reference) {
+  showLanding();
+  const status = $("#public-status");
+  status.textContent = "Checking payment with the provider. A browser redirect alone does not activate an account.";
+  try {
+    const result = await api("/billing/confirm", {
+      method: "POST",
+      body: JSON.stringify({ reference }),
+    });
+    if (result.status === "pending") {
+      status.textContent = "Payment is not verified yet. This page will not grant access until the provider confirms it.";
+      return;
+    }
+    if (result.status === "activation_email_sent") {
+      status.textContent = "Payment verified. Check the email used at checkout for your single-use account activation link.";
+      return;
+    }
+    const { user } = await api("/auth/me");
+    showApplication(user);
+    history.replaceState(null, "", `${location.pathname}#billing`);
+  } catch (cause) {
+    status.textContent = `Payment confirmation could not be completed: ${cause.message}`;
+  }
+}
+
+async function submitActivation(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    const result = await api("/auth/activate", {
+      method: "POST",
+      body: JSON.stringify(Object.fromEntries(new FormData(form).entries())),
+    });
+    form.reset();
+    showApplication(result.user);
+  } catch (cause) {
+    $("#activation-message").textContent = cause.message;
+    $("#activation-message").className = "notice notice-warning";
+    button.disabled = false;
+  }
+}
+
+async function submitActivationResend(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector("button[type=submit]");
+  const message = $("#activation-resend-message");
+  button.disabled = true;
+  try {
+    const result = await api("/auth/activation/resend", {
+      method: "POST",
+      body: JSON.stringify({ email: form.elements.email.value }),
+    });
+    message.textContent = result.message;
+    message.className = "notice notice-info";
+    form.reset();
+  } catch (cause) {
+    message.textContent = cause.message;
+    message.className = "notice notice-warning";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function loadBillingData() {
+  if (!state.user) return;
+  try {
+    const billing = await api("/billing");
+    const subscription = billing.subscription;
+    $("#billing-plan-name").textContent = subscription?.planName ?? "No subscription";
+    $("#billing-status").textContent = subscription?.status ?? "No subscription";
+    $("#billing-interval").textContent = subscription
+      ? `${subscription.intervalMonths} month${subscription.intervalMonths === 1 ? "" : "s"}`
+      : "—";
+    $("#billing-amount").textContent = subscription ? formatZarMinor(subscription.amountMinor) : "—";
+    $("#billing-period-start").textContent = adminDate(subscription?.periodStart);
+    $("#billing-period-end").textContent = adminDate(subscription?.periodEnd);
+    $("#billing-cancellation").textContent = subscription?.cancelAtPeriodEnd
+      ? "Renewal cancelled; access remains until the paid period ends."
+      : subscription?.status === "active" ? "Renewal enabled." : "—";
+    const active = subscription?.status === "active";
+    $("#billing-cancel").disabled = !active || subscription.cancelAtPeriodEnd;
+    $("#billing-reactivate").disabled = !subscription?.cancelAtPeriodEnd || subscription.status !== "active";
+    $("#billing-checkout-submit").disabled = !billing.checkoutEnabled || active;
+    $("#billing-checkout-submit").textContent = billing.checkoutEnabled
+      ? active ? "An active plan is already in place" : "Continue to secure checkout"
+      : "Checkout unavailable";
+    const target = $("#billing-payments-body");
+    target.replaceChildren();
+    if (!billing.payments.length) {
+      adminEmptyRow(target, "No payments recorded.", 6);
+    } else {
+      for (const payment of billing.payments) {
+        const row = document.createElement("tr");
+        adminCell(row, payment.reference);
+        adminCell(row, payment.planKey);
+        adminCell(row, formatZarMinor(payment.amountMinor));
+        adminCell(row, payment.status);
+        adminCell(row, adminDate(payment.createdAt));
+        adminCell(row, adminDate(payment.verifiedAt));
+        target.append(row);
+      }
+    }
+    $("#billing-message").classList.add("hidden");
+  } catch (cause) {
+    if (cause.status === 401) showAuth("Sign in to manage billing.");
+    else {
+      $("#billing-message").textContent = `Could not load billing details: ${cause.message}`;
+      $("#billing-message").className = "notice notice-warning";
+    }
+  }
+}
+
+async function submitBillingCheckout(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = $("#billing-checkout-submit");
+  button.disabled = true;
+  button.textContent = "Preparing secure checkout…";
+  try {
+    const checkout = await api("/billing/checkout", {
+      method: "POST",
+      body: JSON.stringify({
+        planKey: form.elements.planKey.value,
+        acceptedTerms: form.elements.acceptedTerms.checked,
+        acceptedRisk: form.elements.acceptedRisk.checked,
+      }),
+    });
+    window.location.assign(checkout.checkoutUrl);
+  } catch (cause) {
+    $("#billing-message").textContent = cause.message;
+    $("#billing-message").className = "notice notice-warning";
+    button.disabled = false;
+    button.textContent = "Continue to secure checkout";
+  }
+}
+
+async function updateBillingSubscription(action) {
+  const button = action === "cancel" ? $("#billing-cancel") : $("#billing-reactivate");
+  button.disabled = true;
+  try {
+    await api("/billing/subscription", {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    });
+    await loadBillingData();
+  } catch (cause) {
+    $("#billing-message").textContent = cause.message;
+    $("#billing-message").className = "notice notice-warning";
+    button.disabled = false;
   }
 }
 
@@ -1732,6 +1946,13 @@ async function initialize() {
   $("#back-to-public-site").addEventListener("click", showLanding);
   $("#login-form").addEventListener("submit", submitLogin);
   $("#initial-admin-form").addEventListener("submit", submitInitialAdmin);
+  $("#activation-form").addEventListener("submit", submitActivation);
+  $("#activation-resend-form").addEventListener("submit", submitActivationResend);
+  $("#public-checkout-form").addEventListener("submit", submitPublicCheckout);
+  $("#billing-checkout-form").addEventListener("submit", submitBillingCheckout);
+  $("#billing-refresh").addEventListener("click", loadBillingData);
+  $("#billing-cancel").addEventListener("click", () => updateBillingSubscription("cancel"));
+  $("#billing-reactivate").addEventListener("click", () => updateBillingSubscription("reactivate"));
   $("#admin-plan-list").addEventListener("submit", saveAdminPlans);
   $("#admin-new-plan-form").addEventListener("submit", saveNewAdminPlan);
   $("#admin-site-form").addEventListener("submit", saveAdminSiteSettings);
@@ -1778,6 +1999,22 @@ async function initialize() {
   $("#close-trade-form").addEventListener("click", () => $("#trade-form").classList.add("hidden"));
   $("#trade-form").addEventListener("submit", submitTrade);
   $("#news-form").addEventListener("submit", submitNews);
+  const query = new URLSearchParams(location.search);
+  const activationToken = new URLSearchParams(location.hash.slice(1)).get("activate");
+  if (activationToken) {
+    history.replaceState(null, "", location.pathname);
+    $("#public-site").classList.add("hidden");
+    $("#auth-screen").classList.add("hidden");
+    $("#application").classList.add("hidden");
+    $("#activation-screen").classList.remove("hidden");
+    $("#activation-form").elements.token.value = activationToken;
+    return;
+  }
+  const paymentReference = query.get("reference") ?? query.get("trxref");
+  if (query.get("payment") === "return" && paymentReference) {
+    void handlePaymentReturn(paymentReference);
+    return;
+  }
   try {
     const result = await api("/auth/me");
     showApplication(result.user);

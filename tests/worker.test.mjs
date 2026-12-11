@@ -24,6 +24,7 @@ test("API responses include security headers", async () => {
   const response = await worker.fetch(new Request("https://pipwise.example/api/auth/me"), env);
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
   assert.equal(response.headers.get("x-frame-options"), "DENY");
+  assert.equal(response.headers.get("referrer-policy"), "no-referrer");
   assert.match(response.headers.get("content-security-policy"), /connect-src 'self' https:\/\/biquote\.io wss:\/\/biquote\.io/);
 });
 

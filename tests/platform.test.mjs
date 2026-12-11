@@ -216,8 +216,26 @@ test("platform authorization enforces subscriptions, roles and per-user settings
         features: ["Research workspace"],
       }),
     }), env);
-    assert.equal(createPlanResponse.status, 201);
-    assert.equal((await createPlanResponse.json()).version, 1);
+    assert.equal(createPlanResponse.status, 409);
+
+    const createDraftPlanResponse = await worker.fetch(new Request("https://pipwise.example/api/admin/plans", {
+      method: "POST",
+      headers: {
+        origin: "https://pipwise.example",
+        "content-type": "application/json",
+        cookie: "pipwise_session=operator-session",
+      },
+      body: JSON.stringify({
+        planKey: "quarterly",
+        name: "Quarterly",
+        description: "Not available for checkout.",
+        intervalMonths: 3,
+        amountMinor: 39900,
+        enabled: false,
+        features: ["Research workspace"],
+      }),
+    }), env);
+    assert.equal(createDraftPlanResponse.status, 201);
 
     const draftPlanResponse = await worker.fetch(new Request("https://pipwise.example/api/admin/plans", {
       method: "POST",
@@ -247,15 +265,33 @@ test("platform authorization enforces subscriptions, roles and per-user settings
       },
       body: JSON.stringify({
         name: "Monthly",
-        description: "Future price update only.",
+        description: "Future product description only.",
         intervalMonths: 1,
         amountMinor: 19900,
         enabled: true,
         features: ["Research workspace"],
       }),
     }), env);
-    assert.equal(updatePlanResponse.status, 200);
-    assert.equal((await updatePlanResponse.json()).version, 2);
+    assert.equal(updatePlanResponse.status, 409);
+
+    const updatePlanDescriptionResponse = await worker.fetch(new Request("https://pipwise.example/api/admin/plans/monthly", {
+      method: "PUT",
+      headers: {
+        origin: "https://pipwise.example",
+        "content-type": "application/json",
+        cookie: "pipwise_session=operator-session",
+      },
+      body: JSON.stringify({
+        name: "Monthly",
+        description: "Updated product description only.",
+        intervalMonths: 1,
+        amountMinor: 14900,
+        enabled: true,
+        features: ["Research workspace"],
+      }),
+    }), env);
+    assert.equal(updatePlanDescriptionResponse.status, 200);
+    assert.equal((await updatePlanDescriptionResponse.json()).version, 2);
     assert.equal(db.prepare(
       "SELECT accepted_amount_minor FROM subscriptions WHERE user_id = ?"
     ).get(activeCustomer).accepted_amount_minor, 14900);
@@ -263,9 +299,9 @@ test("platform authorization enforces subscriptions, roles and per-user settings
       "SELECT COUNT(*) AS count FROM plan_price_history WHERE plan_key = 'monthly'"
     ).get().count, 2);
     const updatedPublicPlans = await (await fetch("/plans")).json();
-    assert.ok(updatedPublicPlans.some((plan) => plan.planKey === "quarterly"));
+    assert.ok(!updatedPublicPlans.some((plan) => plan.planKey === "quarterly"));
     assert.ok(!updatedPublicPlans.some((plan) => plan.planKey === "draft-plan"));
-    assert.equal(updatedPublicPlans.find((plan) => plan.planKey === "monthly").amountMinor, 19900);
+    assert.equal(updatedPublicPlans.find((plan) => plan.planKey === "monthly").amountMinor, 14900);
   } finally {
     db.close();
   }
@@ -304,6 +340,7 @@ test("legacy sole-operator login works without SaaS tables and preserves session
       username: "kgosi_fx",
       email: null,
       role: "admin",
+      entitled: true,
     });
     const cookie = response.headers.get("set-cookie").split(";", 1)[0];
     const sessionResponse = await worker.fetch(new Request("https://pipwise.example/api/auth/me", {
