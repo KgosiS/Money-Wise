@@ -1315,16 +1315,23 @@ function renderPublicPlans(plans) {
     const checkout = document.createElement("button");
     checkout.className = `button ${plan.planKey === "annual" ? "button-primary" : "button-secondary"}`;
     checkout.type = "button";
-    checkout.disabled = !plan.checkoutEnabled;
-    checkout.textContent = plan.checkoutEnabled ? `Choose ${plan.name}` : "Checkout unavailable";
+    checkout.textContent = `Choose ${plan.name}`;
     checkout.addEventListener("click", () => {
       state.selectedPlanKey = plan.planKey;
       $$(".public-plan").forEach((item) => item.classList.toggle("public-plan-selected", item === article));
       $("#public-selected-plan").textContent = `${plan.name} · ${formatZarMinor(plan.amountMinor)} / ${interval}`;
       $("#public-checkout-form").classList.remove("hidden");
-      $("#public-checkout-submit").disabled = false;
-      $("#public-checkout-submit").textContent = `Continue to ${plan.name} checkout`;
-      $("#public-checkout-message").classList.add("hidden");
+      $("#public-checkout-submit").disabled = !plan.checkoutEnabled;
+      $("#public-checkout-submit").textContent = plan.checkoutEnabled
+        ? `Continue to ${plan.name} checkout`
+        : "Checkout unavailable";
+      const message = $("#public-checkout-message");
+      if (plan.checkoutEnabled) {
+        message.classList.add("hidden");
+      } else {
+        message.textContent = "Sandbox checkout has not been configured yet. No payment can be started.";
+        message.className = "notice notice-warning";
+      }
     });
     article.append(eyebrow, heading, price, description, features, checkout);
     target.append(article);
