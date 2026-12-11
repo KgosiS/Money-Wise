@@ -163,7 +163,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .art-caption span:first-child { color: #bdd9fa; font-size: 11px; font-weight: 700; }
 
 .application { min-height: 100vh; }
-.sidebar { position: fixed; z-index: 5; top: 0; bottom: 0; left: 0; display: flex; width: 228px; flex-direction: column; border-right: 1px solid #1b2839; background: var(--sidebar); padding: 24px 14px 13px; }
+.sidebar { position: fixed; z-index: 5; top: 0; bottom: 0; left: 0; display: flex; width: 228px; overflow-y: auto; overscroll-behavior: contain; flex-direction: column; border-right: 1px solid #1b2839; background: var(--sidebar); padding: 24px 14px 13px; }
 .sidebar .brand { margin: 0 0 46px 8px; font-size: 12px; }
 .sidebar .brand-mark { width: 31px; height: 31px; border-radius: 8px; }
 .sidebar-label { padding: 0 11px; color: #607087; font-size: 8px; font-weight: 720; letter-spacing: .16em; }
@@ -173,9 +173,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .nav-link.active { border-color: #253a55; background: linear-gradient(90deg, #152b45, #122133); color: #a7ccfb; }
 .nav-icon { min-width: 19px; color: #62758d; font-size: 9px; font-weight: 650; }
 .nav-link.active .nav-icon { color: #6eaafa; }
-.sidebar-bottom { margin-top: auto; }
+.sidebar-bottom { flex: 0 0 auto; margin-top: auto; }
 .sidebar-bottom > .nav-link { margin-bottom: 14px; }
-.account-mini { display: flex; align-items: center; gap: 9px; border-top: 1px solid #1d2b3c; padding: 15px 5px 3px; }
+.account-mini { display: flex; min-height: 67px; align-items: center; gap: 9px; border-top: 1px solid #1d2b3c; padding: 15px 5px 3px; }
 .account-avatar { display: grid; width: 29px; height: 29px; flex: 0 0 29px; place-items: center; border: 1px solid #324761; border-radius: 50%; background: #17273a; color: #a9ccf3; font-size: 11px; }
 .account-mini > span:nth-child(2) { min-width: 0; flex: 1; }
 .account-mini strong { display: block; overflow: hidden; color: #c9d4e3; font-size: 10px; font-weight: 590; text-overflow: ellipsis; white-space: nowrap; }
@@ -443,23 +443,23 @@ td { border-top: 1px solid var(--line-soft); padding: 12px 11px; color: #aebccd;
   .auth-heading { margin: 42px 0 23px; }
   .auth-art { display: none; }
   .auth-disclaimer { margin-top: 23px; }
-  .sidebar { width: 245px; overflow-y: auto; overscroll-behavior: contain; padding-bottom: calc(13px + env(safe-area-inset-bottom)); transform: translateX(-105%); transition: transform .18s ease; box-shadow: 15px 0 35px #0005; }
+  .sidebar { width: 245px; padding-bottom: calc(13px + env(safe-area-inset-bottom)); transform: translateX(-105%); transition: transform .18s ease; box-shadow: 15px 0 35px #0005; }
   .sidebar.open { transform: translateX(0); }
   .main-content { margin-left: 0; }
-  .topbar { min-height: 52px; justify-content: initial; gap: 8px; padding: 0 13px; }
+  .topbar { min-height: 0; flex-wrap: wrap; justify-content: initial; gap: 4px 8px; padding: 8px 13px; }
   .menu-button { display: inline-grid; }
-  .breadcrumb { min-width: 0; flex: 1 1 auto; margin-right: 0; }
+  .breadcrumb { min-width: 0; min-height: 28px; flex: 1 1 0; margin-right: 0; }
   .breadcrumb > span:first-child { display: none; }
   .crumb-divider { display: none; }
-  .topbar-right { min-width: 0; flex: 0 0 auto; gap: 7px; }
+  .topbar-right { width: 100%; min-width: 0; flex: 1 0 100%; justify-content: space-between; gap: 8px; }
   .sast-clock { display: none; }
-  .market-pill { min-width: 0; max-width: 110px; gap: 5px; font-size: 8px; }
-  .market-pill > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .market-pill { min-width: 0; max-width: none; flex: 1 1 auto; gap: 7px; font-size: 11px; }
+  .market-pill > span { white-space: nowrap; }
   .stream-status { width: 7px; height: 7px; flex: 0 0 7px; overflow: hidden; border-radius: 50%; background: #94640f; color: transparent; font-size: 0; letter-spacing: 0; }
   .stream-status.connected { background: #087653; }
   .stream-status.disconnected { background: #b4232d; }
-  .button-quiet { width: 31px; height: 30px; overflow: hidden; padding: 0; font-size: 0; }
-  .refresh-glyph { width: 17px; height: 17px; flex: 0 0 17px; }
+  .button-quiet { width: auto; min-width: 88px; height: 32px; overflow: visible; flex: 0 0 auto; padding: 0 10px; font-size: 12px; white-space: nowrap; }
+  .refresh-glyph { width: 16px; height: 16px; flex: 0 0 16px; }
   .content { padding: 22px 13px 15px; }
   .page-heading { align-items: flex-start; margin-bottom: 16px; }
   .page-heading h1 { font-size: 21px; }
@@ -491,7 +491,7 @@ td { border-top: 1px solid var(--line-soft); padding: 12px 11px; color: #aebccd;
 }
 @media (max-width: 440px) {
   .breadcrumb strong { max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .market-pill { max-width: 95px; overflow: hidden; white-space: nowrap; }
+  .market-pill { max-width: none; overflow: visible; white-space: nowrap; }
   .page-heading .date-label { font-size: 8px; }
   .panel { padding: 14px; }
   .field-grid { grid-template-columns: 1fr; }
@@ -513,11 +513,10 @@ td { border-top: 1px solid var(--line-soft); padding: 12px 11px; color: #aebccd;
   .admin-search label:nth-child(2) { flex: 1; }
 }
 @media (max-width: 360px) {
-  .topbar { gap: 6px; padding-right: 9px; padding-left: 9px; }
+  .topbar { gap: 4px 6px; padding-right: 9px; padding-left: 9px; }
   .breadcrumb strong { max-width: 76px; }
-  .market-pill { position: relative; width: 8px; flex: 0 0 8px; }
-  .market-pill > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .topbar-right { gap: 6px; }
+  .market-pill { width: auto; flex: 1 1 auto; }
+  .topbar-right { gap: 7px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
@@ -799,14 +798,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .account-mini strong { color: var(--text); font-size: 12px; }
 .account-mini small { color: var(--muted); font-size: 9px; }
 .account-signout {
+  min-height: 34px;
   width: auto;
-  height: auto;
-  border: 0;
+  flex: 0 0 auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fff;
+  padding: 0 8px;
   color: var(--blue);
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
 }
-.account-signout:hover { border: 0; background: #edf3ff; color: #1d4ed8; }
+.account-signout:hover { border-color: #b7c8e7; background: #edf3ff; color: #1d4ed8; }
 .main-content { background: var(--page); }
 .topbar {
   min-height: 64px;

@@ -55,7 +55,7 @@ test("mobile navigation exposes unique primary routes and follows browser histor
   assert.equal((sidebar.match(/class="nav-icon"/g) ?? []).length, 7);
   assert.doesNotMatch(sidebar, /<span class="nav-icon">\d+/);
   assert.match(html, /id="menu-button"[^>]*><svg/);
-  assert.match(html, /class="refresh-glyph" viewBox/);
+  assert.match(html, /id="refresh-button"[^>]*aria-label="Refresh market data"[^>]*>[\s\S]*class="refresh-glyph" viewBox[\s\S]*<span>Refresh<\/span>/);
   const nav = html.match(/<nav id="mobile-bottom-navigation"[\s\S]*?<\/nav>/)?.[0];
   assert.ok(nav, "mobile navigation should be present");
   const routes = [...nav.matchAll(/data-page="([^"]+)"/g)].map(([, page]) => page);
@@ -75,9 +75,12 @@ test("mobile navigation exposes unique primary routes and follows browser histor
   assert.match(styles, /env\(safe-area-inset-bottom\)/);
   assert.match(styles, /prefers-reduced-motion: reduce/);
   assert.match(styles, /\.mobile-bottom-navigation \{ display: none; \}/);
-  assert.match(styles, /\.market-pill > span \{ overflow: hidden; text-overflow: ellipsis/);
+  assert.match(styles, /\.topbar \{ min-height: 0; flex-wrap: wrap;/);
+  assert.match(styles, /\.market-pill \{ min-width: 0; max-width: none; flex: 1 1 auto;/);
   assert.match(styles, /\.stream-status\.connected \{ background:/);
-  assert.match(styles, /@media \(max-width: 360px\)[\s\S]*?\.market-pill > span \{ position: absolute;/);
+  assert.match(styles, /\.button-quiet \{ width: auto; min-width: 88px; height: 32px; overflow: visible; flex: 0 0 auto; padding: 0 10px; font-size: 12px;/);
+  assert.match(styles, /\.account-mini \{ display: flex; min-height: 67px;/);
+  assert.match(styles, /\.account-signout \{[\s\S]*white-space: nowrap;/);
   assert.match(script, /\$\("\.market-pill"\)\.setAttribute\("aria-label", `Market session: \$\{sessionLabel\}`\)/);
   assert.match(script, /status\.setAttribute\("aria-label", text\)/);
 });
