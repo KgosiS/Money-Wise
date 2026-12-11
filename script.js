@@ -126,10 +126,12 @@ function showApplication(user) {
   $("#activation-screen").classList.add("hidden");
   $("#application").classList.remove("hidden");
   const restricted = user.role !== "admin" && !user.entitled;
+  $("#application").classList.toggle("application--restricted", restricted);
+  $("#mobile-bottom-navigation").classList.toggle("hidden", restricted);
   $$(".nav-link[data-page]").forEach((item) => {
     item.classList.toggle("hidden", restricted && item.dataset.page !== "billing");
   });
-  navigate(restricted ? "billing" : location.hash.slice(1) || "dashboard");
+  navigate(restricted ? "billing" : location.hash.slice(1) || "dashboard", { historyMode: "replace" });
   if (restricted) {
     stopMarketStream();
     return;
@@ -268,41 +270,99 @@ function forexSessionOpen(now = new Date()) {
 function syncNavigationAccessibility() {
   const sidebar = $("#sidebar");
   const isMobile = window.matchMedia("(max-width: 760px)").matches;
+  const sidebarBrand = $("#sidebar .brand");
   if (!isMobile) sidebar.classList.remove("open");
+  if (isMobile) {
+    sidebarBrand.tabIndex = -1;
+    sidebarBrand.setAttribute("aria-hidden", "true");
+  } else {
+    sidebarBrand.removeAttribute("tabindex");
+    sidebarBrand.removeAttribute("aria-hidden");
+  }
   const isOpen = isMobile && sidebar.classList.contains("open");
   sidebar.inert = isMobile && !isOpen;
+  $("#main-content").inert = isOpen;
+  $("#mobile-bottom-navigation").inert = isOpen;
   if (isMobile) sidebar.setAttribute("aria-hidden", String(!isOpen));
   else sidebar.removeAttribute("aria-hidden");
   $("#sidebar-backdrop").classList.toggle("hidden", !isOpen);
   $("#menu-button").setAttribute("aria-expanded", String(isOpen));
   $("#menu-button").setAttribute("aria-label", isOpen ? "Close navigation" : "Open navigation");
+  $("#mobile-nav-more").setAttribute("aria-expanded", String(isOpen));
+  $("#mobile-nav-more").setAttribute("aria-label", isOpen ? "Close navigation" : "More navigation");
 }
 
 function closeMobileNavigation(restoreFocus = false) {
   $("#sidebar").classList.remove("open");
   syncNavigationAccessibility();
-  if (restoreFocus) $("#menu-button").focus();
+  if (restoreFocus) {
+    const control = window.matchMedia("(max-width: 760px)").matches &&
+      !$("#mobile-bottom-navigation").classList.contains("hidden")
+      ? $("#mobile-nav-more")
+      : $("#menu-button");
+    control.focus();
+  }
 }
 
 function toggleMobileNavigation() {
   $("#sidebar").classList.toggle("open");
   syncNavigationAccessibility();
+  if ($("#sidebar").classList.contains("open")) {
+    $("#sidebar .mobile-secondary-route:not(.hidden)")?.focus();
+  }
 }
 
-function navigate(page) {
+function syncMobileNavigation(page) {
+  const nav = $("#mobile-bottom-navigation");
+  const more = $("#mobile-nav-more");
+  const direct = $(`#mobile-bottom-navigation [data-page="${page}"]`);
+  const selected = direct?.getClientRects().length ? direct : more;
+  const moreLabels = {
+    history: "History",
+    billing: "Billing",
+    settings: "Settings",
+    admin: "Admin",
+    journal: "Journal",
+  };
+  more.querySelector(".mobile-nav-label").textContent = selected === more
+    ? moreLabels[page] ?? "More"
+    : "More";
+  $$(".mobile-nav-link").forEach((button) => {
+    const active = button === selected;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+
+  const indicator = $("#mobile-nav-indicator");
+  const navRect = nav.getBoundingClientRect();
+  if (!selected || navRect.width === 0) return;
+  const itemRect = selected.getBoundingClientRect();
+  const offset = itemRect.left - navRect.left + itemRect.width / 2 - indicator.offsetWidth / 2;
+  nav.style.setProperty("--mobile-nav-indicator-x", `${offset}px`);
+}
+
+function navigate(page, { historyMode = "push" } = {}) {
   if (!pageTitles[page]) page = "dashboard";
   if (page === "admin" && state.user?.role !== "admin") page = "dashboard";
   if (state.user?.role !== "admin" && !state.user?.entitled) page = "billing";
+  const pageWasActive = $(`#page-${page}`).classList.contains("active");
   $$(".page").forEach((section) => section.classList.toggle("active", section.id === `page-${page}`));
   $$(".nav-link[data-page]").forEach((button) => button.classList.toggle("active", button.dataset.page === page));
+  syncMobileNavigation(page);
   $("#page-title").textContent = pageTitles[page];
   closeMobileNavigation();
+  const routeHash = `#${page}`;
+  if (location.hash !== routeHash) {
+    if (historyMode === "push") history.pushState({ page }, "", routeHash);
+    else if (historyMode === "replace") history.replaceState({ page }, "", routeHash);
+  }
+  if (pageWasActive) return;
   const heading = $(`#page-${page} h1`);
   if (heading) {
     heading.tabIndex = -1;
     heading.focus({ preventScroll: true });
   }
-  if (location.hash !== `#${page}`) history.replaceState(null, "", `#${page}`);
   if (page === "chart") requestAnimationFrame(drawCharts);
   if (page === "admin") loadAdminData();
   if (page === "billing") loadBillingData();
@@ -2034,11 +2094,12 @@ async function initialize() {
   setInterval(displaySession, 30_000);
   window.addEventListener("resize", () => {
     syncNavigationAccessibility();
+    syncMobileNavigation($(".page.active")?.id.replace("page-", "") ?? "dashboard");
     requestAnimationFrame(drawCharts);
   });
   syncNavigationAccessibility();
   window.addEventListener("hashchange", () => {
-    if (state.user) navigate(location.hash.slice(1));
+    if (state.user) navigate(location.hash.slice(1), { historyMode: "replace" });
   });
   $$(".nav-link[data-page], [data-page]:not(.nav-link)").forEach((button) =>
     button.addEventListener("click", () => navigate(button.dataset.page))
@@ -2097,6 +2158,7 @@ async function initialize() {
   }, 30_000);
   $("#logout-button").addEventListener("click", logout);
   $("#menu-button").addEventListener("click", toggleMobileNavigation);
+  $("#mobile-nav-more").addEventListener("click", toggleMobileNavigation);
   $("#sidebar-backdrop").addEventListener("click", () => closeMobileNavigation(true));
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && $("#sidebar").classList.contains("open")) closeMobileNavigation(true);

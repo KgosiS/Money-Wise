@@ -46,6 +46,31 @@ test("private app metadata and public social preview are configured", async () =
   assert.deepEqual(manifest.icons.map(({ sizes }) => sizes), ["192x192", "512x512"]);
 });
 
+test("mobile navigation exposes unique primary routes and follows browser history", async () => {
+  const html = (await read("index.html")).toString();
+  const script = (await read("script.js")).toString();
+  const styles = (await read("styles.css")).toString();
+  const nav = html.match(/<nav id="mobile-bottom-navigation"[\s\S]*?<\/nav>/)?.[0];
+  assert.ok(nav, "mobile navigation should be present");
+  const routes = [...nav.matchAll(/data-page="([^"]+)"/g)].map(([, page]) => page);
+  assert.deepEqual(routes, ["dashboard", "analysis", "chart", "calculator", "journal"]);
+  assert.equal(new Set(routes).size, routes.length, "mobile routes should not be duplicated");
+  assert.match(nav, /id="mobile-nav-more"[^>]*aria-controls="sidebar"/);
+  for (const page of routes) assert.ok(html.includes(`id="page-${page}"`), `missing page ${page}`);
+  for (const page of ["history", "billing", "settings", "admin"]) {
+    assert.match(html, new RegExp(`class="[^"]*mobile-secondary-route[^"]*" data-page="${page}"`));
+    assert.ok(html.includes(`id="page-${page}"`), `missing secondary page ${page}`);
+  }
+  assert.match(script, /history\.pushState\(\{ page \}, "", routeHash\)/);
+  assert.match(script, /addEventListener\("hashchange"/);
+  assert.match(styles, /mobile-nav-indicator/);
+  assert.match(styles, /min-width: 44px;/);
+  assert.match(styles, /mobile-nav-link:focus-visible/);
+  assert.match(styles, /env\(safe-area-inset-bottom\)/);
+  assert.match(styles, /prefers-reduced-motion: reduce/);
+  assert.match(styles, /\.mobile-bottom-navigation \{ display: none; \}/);
+});
+
 test("favicon and public social preview assets have their declared formats and dimensions", async () => {
   const dimensions = [
     ["favicon-16x16.png", 16, 16],
