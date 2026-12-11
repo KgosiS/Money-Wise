@@ -50,6 +50,12 @@ test("mobile navigation exposes unique primary routes and follows browser histor
   const html = (await read("index.html")).toString();
   const script = (await read("script.js")).toString();
   const styles = (await read("styles.css")).toString();
+  const sidebar = html.match(/<nav class="primary-nav"[\s\S]*?<\/nav>/)?.[0];
+  assert.ok(sidebar, "sidebar navigation should be present");
+  assert.equal((sidebar.match(/class="nav-icon"/g) ?? []).length, 7);
+  assert.doesNotMatch(sidebar, /<span class="nav-icon">\d+/);
+  assert.match(html, /id="menu-button"[^>]*><svg/);
+  assert.match(html, /class="refresh-glyph" viewBox/);
   const nav = html.match(/<nav id="mobile-bottom-navigation"[\s\S]*?<\/nav>/)?.[0];
   assert.ok(nav, "mobile navigation should be present");
   const routes = [...nav.matchAll(/data-page="([^"]+)"/g)].map(([, page]) => page);
@@ -69,6 +75,11 @@ test("mobile navigation exposes unique primary routes and follows browser histor
   assert.match(styles, /env\(safe-area-inset-bottom\)/);
   assert.match(styles, /prefers-reduced-motion: reduce/);
   assert.match(styles, /\.mobile-bottom-navigation \{ display: none; \}/);
+  assert.match(styles, /\.market-pill > span \{ overflow: hidden; text-overflow: ellipsis/);
+  assert.match(styles, /\.stream-status\.connected \{ background:/);
+  assert.match(styles, /@media \(max-width: 360px\)[\s\S]*?\.market-pill > span \{ position: absolute;/);
+  assert.match(script, /\$\("\.market-pill"\)\.setAttribute\("aria-label", `Market session: \$\{sessionLabel\}`\)/);
+  assert.match(script, /status\.setAttribute\("aria-label", text\)/);
 });
 
 test("favicon and public social preview assets have their declared formats and dimensions", async () => {

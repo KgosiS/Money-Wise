@@ -244,7 +244,9 @@ function displaySession() {
   else if (london.hour >= 8 && london.hour < 17) session = "London session";
   else if (newYork.hour >= 8 && newYork.hour < 17) session = "New York session";
   else if (london.hour >= 0 && london.hour < 8) session = "Asia / early Europe";
-  $("#market-session").textContent = closed ? "Weekend close" : session;
+  const sessionLabel = closed ? "Weekend close" : session;
+  $("#market-session").textContent = sessionLabel;
+  $(".market-pill").setAttribute("aria-label", `Market session: ${sessionLabel}`);
   $("#session-name").textContent = closed ? "Weekend close" : session;
   $("#market-dot").classList.toggle("open", !closed);
   $("#sast-clock").textContent = `SAST ${new Intl.DateTimeFormat("en-ZA", {
@@ -516,6 +518,7 @@ async function refreshAll({ includeMarket = true } = {}) {
 function setStreamStatus(text, stateName = "", detail = "") {
   const status = $("#stream-status");
   status.textContent = text;
+  status.setAttribute("aria-label", text);
   status.className = `stream-status ${stateName}`.trim();
   status.title = detail;
   setText("#provider-status", state.streamConnected ? "SIGNALR CONNECTED" : "REST AVAILABLE");
