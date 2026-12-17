@@ -174,7 +174,7 @@
           <h3>Preliminary privacy notice</h3>
           <p><strong>Information handled:</strong> The private application stores account identifiers and password hashes, authentication sessions, user-entered settings, reports, journal entries and manually entered research notes. Passwords are not stored in plain text. The public page does not include account data in its metadata or previews.</p>
           <p><strong>Purpose:</strong> Account data is used to authenticate users, provide research tools, protect the service and maintain user-specific records. Operational security logs may record an operation and error details; passwords, session tokens and request bodies must not be logged.</p>
-          <p><strong>Market data:</strong> The dashboard uses third-party BiQuote indicative market data. The browser connects to BiQuote for the live read-only stream. Review the provider's own privacy and service terms before use.</p>
+          <p><strong>Market data:</strong> The dashboard primarily uses BiQuote indicative data, with an unofficial Yahoo Finance chart fallback through the Worker. The browser may connect to BiQuote for a live read-only stream. Provider availability, terms and data timeliness are not guaranteed.</p>
           <p><strong>Payments and email:</strong> Paystack hosts card checkout; PIPWISE does not collect card data. Email addresses are unverified billing contacts, not sign-in names. No verification or password-reset email is sent.</p>
           <p><strong>Cookies:</strong> A necessary session cookie keeps signed-in accounts secure. No analytics or marketing cookies are currently used. Your preference is stored in this browser and does not affect access to the service.</p>
           <p><strong>Retention, rights and contact:</strong> Specific retention periods, data-subject request handling, operator/controller details, processor list and privacy contact remain to be confirmed and published before enrollment. South African privacy requirements, including applicable POPIA obligations, require operator review.</p>
@@ -303,9 +303,9 @@
             <span id="today-label" class="date-label"></span>
           </div>
           <div id="market-alert" class="notice notice-warning">
-            <strong>Market data unavailable.</strong> No price, candle or recommendation is shown until BiQuote returns validated data.
+            <strong>Market data unavailable.</strong> The briefing identifies missing prices and timeframes rather than inventing values.
           </div>
-          <p id="market-data-disclaimer" class="data-source-note">Market data by BiQuote. Prices are indicative and may be delayed or incomplete; compare with your broker before acting. <span id="history-readiness">Historical candles are loading.</span></p>
+          <p id="market-data-disclaimer" class="data-source-note">BiQuote is primary; Yahoo Finance may be used as an unofficial fallback. Values are indicative, may be delayed or incomplete, and are not broker quotes. <span id="history-readiness">Historical candles are loading.</span></p>
           <div class="market-overview">
             <div class="price-panel panel">
               <div class="price-panel-top"><span class="instrument-label"><span class="flag-pair">GBP/USD</span><span class="live-badge" id="feed-badge">NO FEED</span></span><span id="quote-time" class="muted small">Awaiting market data</span></div>
@@ -330,6 +330,10 @@
               <button class="text-button" type="button" data-page="analysis">Open today's analysis <span>→</span></button>
             </div>
           </div>
+          <section class="panel opportunity-panel">
+            <div class="section-heading"><div><p class="eyebrow">RANKED SETUPS</p><h2>Best BUY and SELL ideas</h2></div><span class="subtle-tag" id="analysis-reliability">Awaiting validation</span></div>
+            <div id="dashboard-opportunities" class="opportunity-grid"><p class="empty-inline">Waiting for validated market evidence.</p></div>
+          </section>
           <div class="dashboard-grid">
             <section class="panel chart-preview">
               <div class="section-heading"><div><p class="eyebrow">PRICE ACTION</p><h2>15-minute chart</h2></div><button class="text-button" type="button" data-page="chart">Full chart →</button></div>
@@ -353,24 +357,28 @@
             <section class="panel news-panel">
               <div class="section-heading"><div><p class="eyebrow">EVENT AWARENESS</p><h2>News risk</h2></div><span class="subtle-tag">MANUAL ONLY</span></div>
               <p class="news-disclaimer">No free, reliable GBP/USD calendar feed is connected. Events below are entered by you; times are not independently verified.</p>
+              <p class="muted small">Next important event: <strong id="next-market-event">Unavailable — no independent calendar is connected.</strong></p>
               <div id="news-list" class="news-list"><span class="empty-inline">No manual events added.</span></div>
               <button class="text-button" type="button" data-page="settings">Manage events →</button>
             </section>
           </div>
-          <p class="data-footnote">Market data and technical analysis are for education and research, not financial advice. BiQuote is an indicative data source; prices may differ from your broker. No trade is placed by this application.</p>
+          <p class="data-footnote">Market data and technical analysis are for education and research, not financial advice. Provider prices may be delayed or differ from your broker. No trade is placed by this application.</p>
         </section>
 
         <section class="page" id="page-analysis" aria-labelledby="analysis-title">
           <div class="page-heading"><div><p class="eyebrow">ONE PLAN · ONE TRADING DAY</p><h1 id="analysis-title">Daily analysis</h1><p class="subheading">A rules-based read of four timeframes. Conditions can change; stay selective.</p></div><span class="date-label" id="analysis-date"></span></div>
           <div class="report-status panel"><div><span class="eyebrow">CURRENT RECOMMENDATION</span><div id="analysis-recommendation" class="recommendation-badge neutral">NO TRADE</div></div><div><span class="eyebrow">MARKET DIRECTION</span><strong id="analysis-direction">Unavailable</strong></div><div><span class="eyebrow">DAILY BIAS</span><strong id="analysis-bias">Neutral</strong></div><div><span class="eyebrow">REPORT DATA</span><strong id="analysis-timestamp">No current feed</strong></div></div>
+          <section class="panel analysis-meta"><div><span class="eyebrow">MULTI-TIMEFRAME AGREEMENT</span><strong id="timeframe-agreement">Unavailable</strong></div><div><span class="eyebrow">DATA RELIABILITY</span><strong id="analysis-data-quality">Unavailable</strong></div><div><span class="eyebrow">LAST UPDATE · SAST</span><strong id="analysis-updated-sast">Unavailable</strong></div></section>
           <div class="notice notice-warning"><strong>News check required.</strong> Economic announcements are manual only. Verify GBP and USD event times from an authoritative calendar before trading.</div>
           <section class="panel news-risk-report"><div class="section-heading"><div><p class="eyebrow">EVENT RISK</p><h2>Verified items you entered</h2></div><span class="subtle-tag">MANUAL ONLY</span></div><p id="analysis-news-summary" class="muted">No independent calendar is connected. Check an authoritative calendar before considering any setup.</p><div id="analysis-news-items" class="news-list"></div></section>
           <div class="analysis-grid">
             <section class="panel analysis-reasons"><div class="section-heading"><div><p class="eyebrow">WHY THIS PLAN</p><h2>Setup conditions</h2></div></div><ul id="analysis-reasons" class="reason-list"><li>Validated market data has not been received.</li></ul></section>
             <section class="panel setup-panel"><div class="section-heading"><div><p class="eyebrow">IF CONDITIONS ALIGN</p><h2>Potential setup</h2></div></div><div class="setup-values"><div><span>Entry zone</span><strong id="entry-zone">—</strong></div><div><span>Stop-loss</span><strong id="setup-stop">—</strong></div><div><span>Take-profit</span><strong id="setup-target">—</strong></div><div><span>Planned R:R (before costs)</span><strong id="setup-rr">—</strong></div><div><span>Plan expires</span><strong id="setup-expiry">End of today (SAST)</strong></div></div><p id="setup-invalidation" class="muted">No setup is active. The plan expires at the end of today's South African trading day.</p></section>
           </div>
-          <section class="panel indicator-panel"><div class="section-heading"><div><p class="eyebrow">TRANSPARENT INDICATORS</p><h2>Timeframe checklist</h2></div><span class="subtle-tag">CALCULATED FROM OHLC</span></div><div class="table-scroll"><table><thead><tr><th>Timeframe</th><th>Trend</th><th>EMA 50</th><th>EMA 200</th><th>RSI 14</th><th>MACD</th><th>ATR 14</th></tr></thead><tbody id="indicator-rows"><tr><td colspan="7" class="empty-cell">No completed candle data to analyse.</td></tr></tbody></table></div></section>
-          <section class="panel levels-report"><div class="section-heading"><div><p class="eyebrow">PRICE MAP</p><h2>Structure, levels and range</h2></div></div><div class="report-level-grid"><div><span>D1 market structure</span><strong id="structure-d1">—</strong></div><div><span>H4 market structure</span><strong id="structure-h4">—</strong></div><div><span>Support levels</span><strong id="report-support">—</strong></div><div><span>Resistance levels</span><strong id="report-resistance">—</strong></div><div><span>Today's high / low</span><strong id="report-today-range">—</strong></div><div><span>Previous daily high</span><strong id="report-high">—</strong></div><div><span>Previous daily low</span><strong id="report-low">—</strong></div><div><span>14-day average range</span><strong id="report-adr">—</strong></div></div></section>
+          <section class="panel opportunity-panel"><div class="section-heading"><div><p class="eyebrow">BOTH DIRECTIONS EVALUATED</p><h2>Ranked trade opportunities</h2></div><span class="subtle-tag">NOT AUTOMATIC ORDERS</span></div><div id="analysis-opportunities" class="opportunity-grid"><p class="empty-inline">Waiting for validated market evidence.</p></div></section>
+          <section class="panel session-panel"><div class="section-heading"><div><p class="eyebrow">SESSION OUTLOOK · SAST</p><h2>Asian, London and New York sessions</h2></div><span class="subtle-tag">SESSION WINDOWS ARE APPROXIMATE</span></div><div id="session-analysis" class="session-grid"><p class="empty-inline">Session data unavailable.</p></div></section>
+          <section class="panel indicator-panel"><div class="section-heading"><div><p class="eyebrow">TRANSPARENT INDICATORS</p><h2>Timeframe checklist</h2></div><span class="subtle-tag">CALCULATED FROM OHLC</span></div><div class="table-scroll"><table><thead><tr><th>Timeframe</th><th>Trend</th><th>EMA 20</th><th>EMA 50</th><th>EMA 200</th><th>RSI 14</th><th>MACD</th><th>ATR 14</th></tr></thead><tbody id="indicator-rows"><tr><td colspan="8" class="empty-cell">No completed candle data to analyse.</td></tr></tbody></table></div></section>
+          <section class="panel levels-report"><div class="section-heading"><div><p class="eyebrow">PRICE MAP</p><h2>Structure, levels and range</h2></div></div><div class="report-level-grid"><div><span>D1 market structure</span><strong id="structure-d1">—</strong></div><div><span>H4 market structure</span><strong id="structure-h4">—</strong></div><div><span>Support levels</span><strong id="report-support">—</strong></div><div><span>Resistance levels</span><strong id="report-resistance">—</strong></div><div><span>Demand zones (D1 swing bases)</span><strong id="report-demand-zones">—</strong></div><div><span>Supply zones (D1 swing tops)</span><strong id="report-supply-zones">—</strong></div><div><span>Today's high / low</span><strong id="report-today-range">—</strong></div><div><span>Previous daily high</span><strong id="report-high">—</strong></div><div><span>Previous daily low</span><strong id="report-low">—</strong></div><div><span>14-day average range</span><strong id="report-adr">—</strong></div></div></section>
         </section>
 
         <section class="page" id="page-chart" aria-labelledby="chart-title">
@@ -449,8 +457,8 @@
             <div id="settings-news-list" class="settings-news-list"></div>
           </section>
           <section class="panel settings-section"><div class="section-heading"><div><p class="eyebrow">MARKET DATA</p><h2>Provider availability</h2></div><span id="provider-status" class="subtle-tag">BIQUOTE · FREE</span></div>
-            <p class="settings-copy">BiQuote provides indicative GBP/USD prices and charts. Data may be delayed, incomplete or different from your broker. A “Fresh” label means provider data passes the app's checks; it is not a broker quote or execution price.</p>
-            <p class="settings-copy">Analysis requires a full set of validated, closed candles. Until enough history is available, the recommendation remains NO TRADE. Forming candles are never used as completed analysis.</p>
+            <p class="settings-copy">BiQuote is primary. If a request fails or returns stale data, the Worker attempts Yahoo Finance chart history and clearly labels the source. Yahoo Finance's chart endpoint is unofficial, indicative and has no availability guarantee. A “Fresh” label is not a broker quote or execution price.</p>
+            <p class="settings-copy">Only validated closed candles are analysed. Missing timeframes and gaps are reported; available history still informs the briefing with reduced confidence. A pending idea is not an active trade, and forming candles are never treated as completed.</p>
             <div class="setup-steps"><strong>Account recovery</strong><p>Email recovery is not available. Contact the operator for a password reset; never share your password or sign-in session.</p></div>
           </section>
           <div id="settings-message" class="notice hidden" role="status"></div>

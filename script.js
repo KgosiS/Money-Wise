@@ -417,12 +417,18 @@ function currentAnalysis(market) {
     base.recommendation = "NO TRADE";
     base.stale = true;
     base.reasons = ["The GBP/USD market is closed. The displayed price is the provider's last indicative quote; no trade is available."];
+    base.opportunities?.forEach((opportunity) => {
+      if (opportunity.status === "ACTIVE") opportunity.status = "PENDING";
+    });
     return base;
   }
   if (market.freshness !== "LIVE" || market.cacheStale || !market.quote?.quoteTimestamp) {
     base.recommendation = "NO TRADE";
     base.stale = true;
     base.reasons = ["The live quote or latest complete candle is stale, or its provider timestamp is unavailable."];
+    base.opportunities?.forEach((opportunity) => {
+      if (opportunity.status === "ACTIVE") opportunity.status = "PENDING";
+    });
     return base;
   }
   if (!["BUY", "SELL"].includes(base.recommendation)) return base;
@@ -510,6 +516,7 @@ async function refreshAll({ includeMarket = true } = {}) {
   renderReports();
   renderTrades();
   updateNewsViews();
+  if (state.analysis) renderAnalysis(state.analysis);
   renderRiskSummary();
   if (includeMarket && state.market?.freshness === "LIVE" && !state.market.cacheStale) await saveDailyReport();
   finishRefresh();
@@ -750,6 +757,9 @@ function renderUnavailable(message) {
   setText("#analysis-direction", "Unavailable");
   setText("#analysis-bias", "Neutral");
   setText("#analysis-timestamp", "No current feed");
+  setText("#timeframe-agreement", "Unavailable");
+  setText("#analysis-data-quality", "Unavailable");
+  setText("#analysis-updated-sast", "Unavailable");
   setText("#entry-zone", "—");
   setText("#setup-stop", "—");
   setText("#setup-target", "—");
@@ -766,7 +776,10 @@ function renderUnavailable(message) {
   const reason = document.createElement("li");
   reason.textContent = message;
   $("#analysis-reasons").append(reason);
-  $("#indicator-rows").innerHTML = '<tr><td colspan="7" class="empty-cell">No completed candle data to analyse.</td></tr>';
+  $("#indicator-rows").innerHTML = '<tr><td colspan="8" class="empty-cell">No completed candle data to analyse.</td></tr>';
+  renderOpportunityCards([], "#dashboard-opportunities");
+  renderOpportunityCards([], "#analysis-opportunities");
+  renderSessionAnalysis([]);
   renderLevels([], []);
   drawCharts();
   updateNewsViews();
@@ -780,19 +793,19 @@ function renderMarket() {
   $("#market-alert").classList.toggle("hidden", live);
   if (!live) {
     $("#market-alert").textContent = closed
-      ? "The GBP/USD market is closed. Showing BiQuote's last indicative quote; no trade recommendation is available."
+      ? "The GBP/USD market is closed. Showing the last indicative price; setups are not actionable."
       : market.providerNote
-        ? `Market data is stale or delayed. No trade recommendation is available. Provider: ${market.providerNote}`
-        : "Market data is stale or delayed. No trade recommendation is available.";
+        ? `Market data is stale or delayed. Ranked ideas remain non-actionable. Provider: ${market.providerNote}`
+        : "Market data is stale or delayed. Ranked ideas remain non-actionable.";
   }
   $("#feed-badge").textContent = closed ? "MARKET CLOSED" : live ? "FRESH · INDICATIVE" : "STALE / DELAYED";
   $("#feed-badge").className = `live-badge ${live ? "" : "stale"}`;
-  setText("#current-price", formatPrice(market.quote.price));
+  setText("#current-price", formatPrice(market.quote?.price));
   setText("#quote-mode", live ? "Recent provider quote; indicative" : "Not current; no signal");
   setText("#quote-time", market.quoteTimestamp ? `Updated ${formatSast(market.quoteTimestamp)}` : "Provider timestamp unavailable");
-  setText("#bid-price", formatPrice(market.quote.bid));
-  setText("#ask-price", formatPrice(market.quote.ask));
-  setText("#spread-value", Number.isFinite(market.quote.spread)
+  setText("#bid-price", formatPrice(market.quote?.bid));
+  setText("#ask-price", formatPrice(market.quote?.ask));
+  setText("#spread-value", Number.isFinite(market.quote?.spread)
     ? `${(market.quote.spread / 0.0001).toFixed(1)} pips`
     : "Unavailable");
   setText("#day-high", formatPrice(analysis.levels.todayHigh));
@@ -810,13 +823,17 @@ function renderMarket() {
   );
   const hasCandleGaps = analysis.reasons?.some((reason) => /missing-candle gaps/i.test(reason));
   setText("#history-readiness", short.length
-    ? `History building from closed provider candles. ${short.map((timeframe) =>
-      `${timeframe} ${counts[timeframe] ?? 0}/${required[timeframe] ?? "?"}`).join(" · ")}; analysis stays NO TRADE until ready.`
+    ? `Partial briefing; some indicators are unavailable. ${short.map((timeframe) =>
+      `${timeframe} ${counts[timeframe] ?? 0}/${required[timeframe] ?? "?"}`).join(" · ")}. Available history is still analysed.`
     : hasCandleGaps
-      ? "Candle gaps were detected; the history count is not considered analysis-ready. NO TRADE."
+      ? "Candle gaps were detected; available validated bars remain in the analysis with reduced confidence."
       : "All timeframe history minimums are met; signal rules still require fresh, aligned conditions.");
+  setText("#analysis-reliability", analysis.dataReliability?.status ?? "Unavailable");
   updateRecommendation(analysis);
   renderAnalysis(analysis);
+  renderOpportunityCards(analysis.opportunities ?? [], "#dashboard-opportunities");
+  renderOpportunityCards(analysis.opportunities ?? [], "#analysis-opportunities");
+  renderSessionAnalysis(analysis.sessions ?? []);
   renderLevels(analysis.levels.resistances ?? analysis.levels.resistance ?? [], analysis.levels.supports ?? analysis.levels.support ?? []);
   renderIndicators(analysis.indicators);
   drawCharts();
@@ -840,6 +857,9 @@ function renderAnalysis(analysis) {
   setText("#analysis-direction", analysis.direction ?? "Unclear");
   setText("#analysis-bias", analysis.bias ?? "Neutral");
   setText("#analysis-timestamp", formatSast(analysis.generatedAt));
+  setText("#analysis-updated-sast", formatSast(analysis.generatedAt));
+  setText("#timeframe-agreement", analysis.multiTimeframe?.agreement ?? "Unavailable");
+  setText("#analysis-data-quality", analysis.dataReliability?.note ?? "Unavailable");
   setText("#analysis-date", todayLabel());
   setText("#valid-day", "Today only");
   setText("#entry-zone", analysis.entryZone
@@ -854,6 +874,8 @@ function renderAnalysis(analysis) {
     : "Invalidate the setup if price closes beyond the stop, trend alignment breaks, a high-impact event is imminent, or today's plan expires.");
   setText("#report-support", formatLevels(analysis.levels.supports ?? analysis.levels.support));
   setText("#report-resistance", formatLevels(analysis.levels.resistances ?? analysis.levels.resistance));
+  setText("#report-demand-zones", formatZones(analysis.zones?.demand));
+  setText("#report-supply-zones", formatZones(analysis.zones?.supply));
   setText("#report-high", formatPrice(analysis.levels.previousDayHigh));
   setText("#report-low", formatPrice(analysis.levels.previousDayLow));
   setText("#report-adr", Number.isFinite(analysis.levels.averageDailyRange)
@@ -871,6 +893,99 @@ function renderAnalysis(analysis) {
     const item = document.createElement("li");
     item.textContent = text;
     list.append(item);
+  }
+  const nextEvent = state.news
+    .filter((item) => item.eventAt && Date.parse(item.eventAt) >= Date.now())
+    .sort((a, b) => Date.parse(a.eventAt) - Date.parse(b.eventAt))[0];
+  setText("#next-market-event", nextEvent
+    ? `${nextEvent.currency} · ${nextEvent.title} · ${formatSast(nextEvent.eventAt)} · manual entry`
+    : "Unavailable — no upcoming manually entered event.");
+}
+
+function renderOpportunityCards(opportunities, selector) {
+  const container = $(selector);
+  container.replaceChildren();
+  if (!opportunities.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty-inline";
+    empty.textContent = "No validated entry candles; prices and levels are unavailable.";
+    container.append(empty);
+    return;
+  }
+  const ranked = selector === "#dashboard-opportunities"
+    ? ["BUY", "SELL"].map((direction) =>
+      opportunities.filter((item) => item.direction === direction).sort((a, b) => b.score - a.score)[0])
+    : [...opportunities].sort((a, b) => b.score - a.score);
+  for (const opportunity of ranked.filter(Boolean)) {
+    const card = document.createElement("article");
+    card.className = `opportunity-card ${opportunity.direction.toLowerCase()}`;
+    const heading = document.createElement("div");
+    heading.className = "opportunity-heading";
+    const title = document.createElement("strong");
+    title.textContent = `${opportunity.direction} · ${opportunity.score ?? 0}/100`;
+    const status = document.createElement("span");
+    status.className = `setup-status ${String(opportunity.status ?? "INVALIDATED").toLowerCase()}`;
+    status.textContent = opportunity.status ?? "UNAVAILABLE";
+    heading.append(title, status);
+    card.append(heading);
+    const details = document.createElement("div");
+    details.className = "opportunity-levels";
+    const entry = opportunity.entryZone
+      ? `${formatPrice(opportunity.entryZone.low)}–${formatPrice(opportunity.entryZone.high)}`
+      : "Unavailable";
+    const takeProfits = opportunity.takeProfits?.length
+      ? opportunity.takeProfits.map((value, index) => `TP${index + 1} ${formatPrice(value)}`).join(" · ")
+      : "TPs unavailable";
+    details.textContent = `Entry ${entry} · SL ${formatPrice(opportunity.stopLoss)} · ${takeProfits} · R:R ${Number.isFinite(opportunity.riskReward) ? `1:${opportunity.riskReward}` : "—"}`;
+    card.append(details);
+    const risk = opportunity.risk;
+    if (risk) {
+      const riskLine = document.createElement("p");
+      riskLine.className = "opportunity-risk";
+      riskLine.textContent = risk.positionTooLarge
+        ? `Not suitable for configured capital: broker minimum exceeds ${formatZar(risk.riskBudgetZar)} risk budget.`
+        : `${wholeNumber.format(risk.units)} units · estimated risk ${formatZar(risk.estimatedRiskZar)} · ${risk.status ?? "sized within risk limit"}`;
+      card.append(riskLine);
+    }
+    const reasons = document.createElement("p");
+    reasons.className = "opportunity-reasons";
+    reasons.textContent = (opportunity.reasons ?? []).slice(0, 3).join(" ");
+    card.append(reasons);
+    const confirmation = document.createElement("p");
+    confirmation.className = "opportunity-confirmation";
+    confirmation.textContent = `Confirm: ${opportunity.requiredConfirmation ?? "Unavailable"} Invalidate: ${opportunity.invalidation ?? "Unavailable"} Expires: ${formatSast(opportunity.expiresAt)}.`;
+    card.append(confirmation);
+    container.append(card);
+  }
+}
+
+function renderSessionAnalysis(sessions) {
+  const container = $("#session-analysis");
+  container.replaceChildren();
+  if (!sessions.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty-inline";
+    empty.textContent = "No validated candles are available for session analysis.";
+    container.append(empty);
+    return;
+  }
+  for (const session of sessions) {
+    const card = document.createElement("article");
+    card.className = "session-card";
+    const title = document.createElement("strong");
+    title.textContent = `${session.name} · ${session.status}`;
+    const direction = document.createElement("p");
+    direction.textContent = `Direction: ${session.direction} · Expected volatility: ${session.expectedVolatility}`;
+    const levels = document.createElement("p");
+    levels.textContent = `Session high / low: ${formatPrice(session.high)} / ${formatPrice(session.low)}`;
+    const breakout = document.createElement("p");
+    breakout.textContent = session.potentialBreakout;
+    const reversal = document.createElement("p");
+    reversal.textContent = session.reversalRisk;
+    const validity = document.createElement("p");
+    validity.textContent = session.setupValid;
+    card.append(title, direction, levels, breakout, reversal, validity);
+    container.append(card);
   }
 }
 
@@ -907,7 +1022,7 @@ function renderIndicators(indicators) {
   const body = $("#indicator-rows");
   body.replaceChildren();
   if (!indicators || !Object.keys(indicators).length) {
-    body.innerHTML = '<tr><td colspan="7" class="empty-cell">No completed candle data to analyse.</td></tr>';
+    body.innerHTML = '<tr><td colspan="8" class="empty-cell">No completed candle data to analyse.</td></tr>';
     return;
   }
   const names = { M15: "15 minutes", H1: "1 hour", H4: "4 hours", D1: "Daily" };
@@ -918,6 +1033,7 @@ function renderIndicators(indicators) {
     const cells = [
       names[timeframe],
       values.trend ?? "Unavailable",
+      formatPrice(values.ema20),
       formatPrice(values.ema50),
       formatPrice(values.ema200),
       Number.isFinite(values.rsi14) ? values.rsi14.toFixed(1) : "—",
@@ -936,6 +1052,12 @@ function renderIndicators(indicators) {
 
 function formatLevels(values) {
   return Array.isArray(values) && values.length ? values.map(formatPrice).join(", ") : "No validated levels";
+}
+
+function formatZones(zones) {
+  return Array.isArray(zones) && zones.length
+    ? zones.map((zone) => `${formatPrice(zone.low)} - ${formatPrice(zone.high)}`).join(", ")
+    : "No confirmed zones";
 }
 
 function setCanvasState(canvasSelector, emptySelector, candles) {
@@ -2159,6 +2281,9 @@ async function initialize() {
       refreshMarketData();
     }
   }, 30_000);
+  setInterval(() => {
+    if (state.user && state.streamConnected) refreshMarketData();
+  }, 15 * 60_000);
   $("#logout-button").addEventListener("click", logout);
   $("#menu-button").addEventListener("click", toggleMobileNavigation);
   $("#mobile-nav-more").addEventListener("click", toggleMobileNavigation);

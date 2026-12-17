@@ -8,11 +8,11 @@ Local code implements customer-first registration, authenticated Paystack checko
 
 ## Market data and history limits
 
-PIPWISE uses BiQuote's no-key REST and SignalR endpoints for GBP/USD indicative quotes and OHLC candles. Its published terms permit display, caching and analysis at no cost, prohibit raw-feed resale, and warn that upstream data may be delayed, incomplete or incorrect. The dashboard identifies BiQuote and labels its prices indicative; the feed is not a broker quote or execution guarantee. Review [BiQuote's terms](https://biquote.io/terms) and [API documentation](https://biquote.io/docs) before use. The Worker proxies REST requests, while the authenticated browser opens a read-only SignalR connection directly to BiQuote. No API key or subscription is required.
+BiQuote's no-key REST/SignalR endpoints remain the primary GBP/USD indicative source. The Worker now fails over per quote/timeframe to Yahoo Finance's public chart endpoint, then to stored validated candles when both providers fail. The Yahoo endpoint is unofficial, indicative/delayed, has no availability guarantee, and has not been verified as a contracted feed. The implementation and failover are covered by local fixture tests; that does not establish live provider availability. No new credential or paid service is required. The browser's optional read-only live stream remains BiQuote-only.
 
-BiQuote documents rolling limits of 192 M15, 168 H1, 180 H4 and 500 D1 candles. PIPWISE deliberately retains its existing warm-up minimums of 50 M15 and 210 for D1, H1 and H4. H1/H4 therefore begin short of the required history. Only validated, provider-supplied **closed** candles are retained in D1 as the live stream runs; until the required complete history has accumulated with no unexpected gaps, the analysis remains **NO TRADE**. Reconnecting fetches the provider's current rolling window to recover missed candles; candles are never synthesized.
+The Worker validates OHLC relationships, closed-bar timestamps and timeframe alignment, removes duplicate timestamps, reports unexpected gaps, and retains usable history rather than rejecting an entire briefing because one interval is incomplete. Yahoo fallback uses 15-minute bars for M15, hourly bars for H1, contiguous groups of four hourly bars for H4, and daily bars for D1. No prices or missing candles are synthesized. A quote derived from the last candle close is explicitly labelled as a historical close, not a live quote. Freshness and indicative-source labels are independent of broker execution prices.
 
-BiQuote's 200 response may contain a stale last quote when the market is closed. PIPWISE checks `marketState`, `stale`, the provider timestamp and candle freshness, distinguishes closed/stale data, and blocks recommendations unless the feed passes its checks. “Fresh” describes provider metadata only; it does not prove that the quote is timely or available at a broker. Economic news remains manual; enter only events and times independently verified from a reliable calendar.
+Daily briefs can include incomplete timeframes: indicator values remain unavailable where warm-up data is insufficient, while other validated intervals still contribute context and ranked BUY/SELL candidates. Unexpected gaps reduce confidence. ACTIVE is reserved for a fresh quote, usable spread, aligned D1/H4/H1 trend and momentum, a closed M15 confirmation, and valid risk levels. Other candidates remain PENDING or INVALIDATED; NO TRADE is not used to conceal the rest of the briefing. News/calendar events remain manual and are never invented.
 
 ## Free hosting and storage
 
@@ -29,7 +29,7 @@ These pricing pages were checked on 2026-12-09. Free-tier terms can change; rech
 ├── index.html             Public product page, private login, dashboard and admin UI
 ├── script.js              UI, API client, chart drawing and journal
 ├── styles.css             Responsive light financial workspace styles
-├── worker.mjs             Authentication, billing, BiQuote proxy and data validation
+├── worker.mjs             Authentication, billing, provider failover and scheduled reports
 ├── billing.mjs            Paystack and provider-token cryptography
 ├── analysis.mjs           OHLC validation, indicators, analysis and sizing
 ├── schema.sql             D1 schema
@@ -89,7 +89,7 @@ Wrangler prompts for each secret value; use the live Paystack secret and product
 
 For a new installation, set the administrator setup/recovery secret once with `npx wrangler secret put PIPWISE_SETUP_SECRET`. Do not replace an existing value unless intentionally rotating it.
 
-No BiQuote credential is needed. The Worker refreshes the quote no more often than every 20 seconds and OHLC snapshots no more than once per minute when requested; a healthy browser SignalR connection avoids recurring market polling. Stream disconnects use bounded exponential reconnect and a REST refresh. Provider `429` responses surface their `Retry-After` header. Stale data, closed markets, invalid bars, candle gaps and incomplete history force NO TRADE.
+No market-data credential is needed. BiQuote quote and candle requests use short D1 caches; Yahoo fallback is attempted separately and is not blocked by a BiQuote `429` cooldown. The configured single `*/15 * * * *` Worker cron continues subscription expiry and, during the forex trading week, refreshes the briefing, session context, opportunity statuses and each entitled user's daily report. An atomic D1 cache-row lease prevents overlapping market-analysis jobs; report upserts are keyed by user and SAST trading date. The signed-in browser also refreshes closed-candle analysis every 15 minutes while its BiQuote stream is connected. Scheduled writes do not alter user preferences, trades, or production schema.
 
 ## Subscription launch blockers
 
@@ -123,12 +123,14 @@ The reset revokes existing sessions. Keep terminal history and process visibilit
 
 ## What the analysis does
 
-- Uses completed, validated OHLC candles only, in M15, H1, H4 and D1. A separate display-only forming candle is never included in analysis.
-- Calculates EMA 50/200, Wilder RSI 14, MACD (12, 26, 9), ATR 14, swing support/resistance, previous completed daily high/low and 14-day average range.
-- Requires aligned D1/H4/H1 EMA direction, confirming H4/H1 RSI and MACD, a 15-minute reversal candle, a 5–35 pip stop and a 2:1 planned reward/risk before considering a setup.
-- Forces NO TRADE for stale/missing data, closed markets, conflicting conditions, oversized stops or insufficient broker-minimum sizing.
+- Uses completed, validated OHLC candles only, in M15, H1, H4 and D1. A separate display-only forming candle is never included in analysis. Partial histories and unexpected gaps are disclosed rather than used as a blanket no-analysis gate.
+- Calculates EMA 20/50/200, Wilder RSI 14, MACD (12, 26, 9), ATR 14, swing support/resistance, HH/HL or LH/LL structure, and previous-day/14-day range where data permits. It identifies simple three-candle fair-value gaps, liquidity sweeps, candle confirmation, pullbacks and breakout-retests only when closed OHLC supports them.
+- Evaluates BUY and SELL independently with a confluence score and factor explanations. A lower-timeframe signal cannot become ACTIVE against D1/H4/H1 trend/momentum. ACTIVE requires a fresh indicative quote, known spread within 2.5 pips, closed M15 confirmation, a 5–35 pip stop, and 2R to TP2. Other evidence is labelled PENDING or INVALIDATED.
+- Includes Asian (00–09), London (09–18) and New York (15–24) approximate SAST session summaries, observed session range, volatility context, breakout/reversal conditions, and timeframe agreement. Session windows are research guides, not exchange schedules.
+- Includes three take-profit levels, entry zone, stop, expiry at 22:00 SAST, required confirmation, invalidation, confidence/confluence factors, and user-specific suggested sizing/risk in ZAR when a valid stop is available.
+- Keeps unavailable quote/history separate from neutral market structure. Stale/closed/unavailable source data can never produce an ACTIVE setup.
 - Uses the user-entered USD/ZAR conversion and broker spread/commission assumptions. These are assumptions, not a live USD/ZAR quote or a broker execution guarantee.
-- Caps configured per-trade risk at 1% (default 0.5%), checks the daily loss limit and trade count, and rounds position size down to the broker's unit increment.
+- Caps configured per-trade risk at the existing 1% maximum (default 0.5%), checks the daily loss limit and trade count, and rounds position size down to the broker's unit increment. If the broker minimum exceeds the budget, the opportunity is marked unsuitable for the configured capital; the app does not suggest increasing risk.
 - Stores daily reports by South African date. A report is not reused as a recommendation the following day.
 - Stores manual journal records and calculates realized ZAR P/L from entered exit prices, with estimated spread and commission.
 

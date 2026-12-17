@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import worker, { parseBiQuote } from "../worker.mjs";
+import worker, {
+  parseBiQuote,
+  parseYahooChart,
+  mergeCandleHistory,
+  reconcileScheduledSetups,
+  scheduledMarketAnalysis,
+  sizeOpportunitiesForUser,
+} from "../worker.mjs";
 
 const env = {
   DB: {
@@ -138,7 +145,110 @@ test("BiQuote quote parsing preserves indicative status and rejects other symbol
   }), /crossed/);
 });
 
-test("market endpoint persists provider closed bars and excludes forming bars from analysis", async (t) => {
+test("Yahoo Finance chart fallback validates and normalizes GBP/USD candles", () => {
+  const now = Date.parse("2026-12-09T12:15:00Z");
+  const body = {
+    chart: {
+      result: [{
+        meta: { symbol: "GBPUSD=X" },
+        timestamp: [Date.parse("2026-12-09T11:45:00Z") / 1000],
+        indicators: { quote: [{ open: [1.25], high: [1.26], low: [1.24], close: [1.255], volume: [0] }] },
+      }],
+    },
+  };
+  const candles = parseYahooChart(body, "M15", now);
+  assert.equal(candles.length, 1);
+  assert.equal(candles[0].close, 1.255);
+  assert.throws(() => parseYahooChart({ chart: { result: [] } }, "M15", now), /no GBP\/USD chart history/);
+});
+
+test("alternate candle history fills missing timestamps without replacing primary candles", () => {
+  const start = Date.parse("2026-12-09T12:00:00Z");
+  const makeCandle = (index, close) => ({
+    timestamp: start + index * 15 * 60_000,
+    open: close - 0.0001,
+    high: close + 0.0001,
+    low: close - 0.0002,
+    close,
+    volume: 0,
+  });
+  const merged = mergeCandleHistory([
+    makeCandle(0, 1.25),
+    makeCandle(2, 1.252),
+  ], [
+    makeCandle(1, 1.251),
+    makeCandle(2, 1.253),
+  ], "M15");
+  assert.deepEqual(merged.map((candle) => candle.timestamp), [
+    start, start + 15 * 60_000, start + 30 * 60_000,
+  ]);
+  assert.equal(merged[2].close, 1.252);
+});
+
+test("a crossed setup stop invalidates the previous opportunity", () => {
+  const now = Date.parse("2026-12-17T12:00:00Z");
+  const report = reconcileScheduledSetups({
+    recommendation: "BUY",
+    opportunities: [
+      { direction: "BUY", status: "PENDING", score: 40, reasons: ["No fresh confirmation."] },
+      { direction: "SELL", status: "INVALIDATED", score: 10, reasons: [] },
+    ],
+  }, {
+    opportunities: [{
+      direction: "BUY",
+      status: "ACTIVE",
+      stopLoss: 1.24,
+      expiresAt: new Date(now + 60 * 60_000).toISOString(),
+      entryZone: { low: 1.25, high: 1.251 },
+    }],
+  }, { price: 1.239 }, now);
+  assert.equal(report.opportunities[0].status, "INVALIDATED");
+  assert.equal(report.opportunities[0].stopLoss, 1.24);
+  assert.equal(report.recommendation, "NO TRADE");
+});
+
+test("user risk limits keep undersized opportunities from becoming ACTIVE", async () => {
+  const analysis = {
+    recommendation: "BUY",
+    opportunities: [{
+      direction: "BUY",
+      status: "ACTIVE",
+      stopPips: 10,
+      entryZone: { low: 1.25, high: 1.251 },
+      stopLoss: 1.24,
+      takeProfits: [1.26, 1.27, 1.28],
+      riskReward: 2,
+      reasons: [],
+    }],
+  };
+  const env = {
+    DB: {
+      prepare(sql) {
+        return {
+          bind() { return this; },
+          async first() {
+            if (sql.includes("SELECT COALESCE(SUM(pnl_zar)")) return { realized: 0 };
+            if (sql.includes("SELECT COUNT(*) AS count FROM trades")) return { count: 0 };
+            return null;
+          },
+          async all() { return { results: [] }; },
+        };
+      },
+    },
+  };
+  await sizeOpportunitiesForUser(analysis, env, 1, {
+    balanceZar: 450, riskPercent: 0.5, usdZar: 18,
+    minimumUnits: 1000, unitStep: 1000,
+    spreadPips: 1.5, commissionPerStandardLotZar: 0,
+    maxDailyLossPercent: 1, maxTradesPerDay: 2,
+  }, { spread: 0.00015 });
+  assert.equal(analysis.opportunities[0].status, "PENDING");
+  assert.equal(analysis.opportunities[0].risk.positionTooLarge, true);
+  assert.equal(analysis.opportunities[0].risk.units, 0);
+  assert.equal(analysis.recommendation, "NO TRADE");
+});
+
+test("market endpoint fails over one BiQuote outage and keeps other usable data", async (t) => {
   const cache = new Map();
   const candles = new Map();
   const now = Date.now();
@@ -215,6 +325,31 @@ test("market endpoint persists provider closed bars and excludes forming bars fr
         marketState: "open", stale: false, quoteAgeSeconds: 0, source: "Test upstream",
       });
     }
+    if (url.pathname === "/api/GBPUSD/ohlc" && url.searchParams.get("interval") === "15m") {
+      return Response.json({ message: "provider unavailable" }, { status: 503 });
+    }
+    if (url.hostname === "query1.finance.yahoo.com") {
+      const interval = url.searchParams.get("interval");
+      assert.equal(interval, "15m");
+      const end = Math.floor(now / (15 * 60_000)) * 900;
+      return Response.json({
+        chart: {
+          result: [{
+            meta: { symbol: "GBPUSD=X" },
+            timestamp: [end - 2700, end - 1800, end - 900],
+            indicators: {
+              quote: [{
+                open: [1.25, 1.2501, 1.2502],
+                high: [1.251, 1.2511, 1.2512],
+                low: [1.249, 1.2491, 1.2492],
+                close: [1.2501, 1.2502, 1.2503],
+                volume: [0, 0, 0],
+              }],
+            },
+          }],
+        },
+      });
+    }
     const interval = url.searchParams.get("interval");
     const duration = durationFor[interval];
     const openTime = Math.floor(now / duration) * duration;
@@ -233,10 +368,123 @@ test("market endpoint persists provider closed bars and excludes forming bars fr
   }), { DB: database });
   assert.equal(response.status, 200);
   const payload = await response.json();
-  assert.equal(payload.source, "BiQuote");
+  assert.match(payload.source, /BiQuote/);
+  assert.match(payload.source, /Yahoo Finance/, payload.providerNote);
+  assert.equal(payload.providerSources.M15, "Yahoo Finance");
+  assert.equal(payload.candles.M15.length, 3);
   assert.equal(payload.candles.H1.length, 1);
   assert.equal(payload.forming.H1.forming, true);
   assert.equal(payload.analysis.recommendation, "NO TRADE");
-  assert.match(payload.analysis.reasons[0], /Not enough complete candles/);
+  assert.ok(payload.analysis.reasons.some((reason) => /partial|candidate/i.test(reason)));
   assert.equal((candles.get("H1") ?? []).length, 1);
+});
+
+test("scheduled trading-day analysis refreshes and persists an idempotent user briefing", async (t) => {
+  const cache = new Map();
+  const candles = new Map();
+  let savedReport;
+  const database = {
+    prepare(sql) {
+      let params = [];
+      return {
+        bind(...values) { params = values; return this; },
+        params: () => params,
+        async first() {
+          if (sql.includes("SELECT payload_json")) return cache.get(params[0]) ?? null;
+          if (sql.startsWith("SELECT role, status")) return { role: "admin", status: "active", email: null };
+          if (sql.includes("SELECT settings_json")) return null;
+          if (sql.includes("SELECT COALESCE(SUM(pnl_zar)")) return { realized: 0 };
+          if (sql.includes("SELECT COUNT(*) AS count FROM trades")) return { count: 0 };
+          if (sql.includes("SELECT report_json FROM reports")) return null;
+          return null;
+        },
+        async all() {
+          if (sql.includes("pragma_table_info('users')")) {
+            return { results: ["id", "username", "role", "status", "email"].map((name) => ({ name })) };
+          }
+          if (sql.startsWith("SELECT id, username FROM users")) {
+            return { results: [{ id: 1, username: "operator" }] };
+          }
+          if (sql.startsWith("SELECT candle_timestamp")) {
+            return { results: (candles.get(params[0]) ?? []).slice().sort((a, b) => b.candle_timestamp - a.candle_timestamp) };
+          }
+          return { results: [] };
+        },
+        async run() {
+          if (sql.startsWith("INSERT INTO market_cache")) {
+            cache.set(params[0], { payload_json: params[1], fetched_at: params[2] });
+            return { meta: { changes: 1 } };
+          }
+          if (sql.startsWith("UPDATE market_cache")) {
+            const lock = cache.get("scheduled:market-analysis");
+            if (lock?.payload_json === params[0]) lock.fetched_at = 0;
+          }
+          if (sql.startsWith("INSERT INTO reports")) savedReport = JSON.parse(params[2]);
+          return { meta: { changes: 1 } };
+        },
+      };
+    },
+    async batch(statements) {
+      for (const statement of statements) {
+        const [timeframe, timestamp, open, high, low, close, volume] = statement.params();
+        const rows = candles.get(timeframe) ?? [];
+        rows.push({ candle_timestamp: timestamp, open, high, low, close, volume });
+        candles.set(timeframe, rows);
+      }
+      return [];
+    },
+  };
+  const now = Date.now();
+  const durationFor = { "15m": 15 * 60_000, "1h": 60 * 60_000, "4h": 4 * 60 * 60_000, "1d": 24 * 60 * 60_000 };
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  globalThis.fetch = async (input) => {
+    providerCalls += 1;
+    const url = new URL(input);
+    if (url.pathname === "/api/GBPUSD") {
+      return Response.json({
+        symbol: "GBPUSD", bid: 1.25, ask: 1.2501, mid: 1.25005,
+        timestamp: new Date(now).toISOString(), marketState: "open", stale: false,
+      });
+    }
+    const interval = url.searchParams.get("interval");
+    const duration = durationFor[interval];
+    const openTime = Math.floor(now / duration) * duration - duration;
+    return Response.json({
+      symbol: "GBPUSD", interval,
+      bars: [{ openTime: new Date(openTime).toISOString(), open: 1.25, high: 1.251, low: 1.249, close: 1.2505, volume: 0 }],
+    });
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  await scheduledMarketAnalysis({ DB: database }, now);
+  assert.ok(providerCalls >= 5);
+  assert.equal(savedReport.scheduled, true);
+  assert.equal(savedReport.recommendation, "NO TRADE");
+  assert.ok(savedReport.opportunities.every((opportunity) => opportunity.status !== "ACTIVE"));
+  assert.ok(savedReport.dataReliability.missingTimeframes.includes("D1"));
+});
+
+test("overlapping scheduled analysis is skipped when the D1 lease is held", async () => {
+  const now = Date.parse("2026-12-17T19:00:00Z");
+  let providerCalls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    providerCalls += 1;
+    return new Response("unexpected provider call", { status: 500 });
+  };
+  try {
+    await scheduledMarketAnalysis({
+      DB: {
+        prepare() {
+          return {
+            bind() { return this; },
+            async run() { return { meta: { changes: 0 } }; },
+          };
+        },
+      },
+    }, now);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(providerCalls, 0);
 });

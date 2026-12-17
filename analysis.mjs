@@ -9,14 +9,15 @@ export function normalizeCandles(rows, timeframe, now = Date.now()) {
   for (const row of rows) {
     if (!row || typeof row !== "object" || Array.isArray(row)) continue;
     if (row.isOpen === true) continue;
-    const time = Date.parse(row.openTime ?? row.datetime ?? row.time);
+    const rawTime = row.openTime ?? row.datetime ?? row.timestamp ?? row.time;
+    const time = typeof rawTime === "number" ? rawTime : Date.parse(rawTime);
     const open = Number(row.open);
     const high = Number(row.high);
     const low = Number(row.low);
     const close = Number(row.close);
     const volume = row.volume == null ? 0 : Number(row.volume);
     if (
-      !Number.isFinite(time) || time + duration > now || time > now ||
+      !Number.isFinite(time) || time % duration !== 0 || time + duration > now || time > now ||
       ![open, high, low, close, volume].every(Number.isFinite) ||
       Math.min(open, high, low, close) <= 0 ||
       high < Math.max(open, close, low) || low > Math.min(open, close, high) ||
@@ -115,19 +116,6 @@ function expectedWeekendGap(previous, current, timeframe) {
   return currentDay === 0 || currentDay === 1;
 }
 
-function hasUnexpectedGap(candles, timeframe) {
-  const duration = PERIODS[timeframe];
-  if (!duration) return true;
-  const threshold = timeframe === "D1" ? 36 * 60 * 60_000 : duration * 1.5;
-  for (let index = 1; index < candles.length; index += 1) {
-    const previous = candles[index - 1];
-    const current = candles[index];
-    if (current.timestamp - previous.timestamp > threshold &&
-      !expectedWeekendGap(previous, current, timeframe)) return true;
-  }
-  return false;
-}
-
 function swingLevels(candles, currentPrice) {
   const points = [];
   for (let i = 2; i < candles.length - 2; i += 1) {
@@ -141,6 +129,29 @@ function swingLevels(candles, currentPrice) {
   const resistances = points.filter((point) => point.type === "resistance" && point.price > currentPrice)
     .map((point) => point.price).sort((a, b) => a - b);
   return { supports: [...new Set(supports)].slice(0, 3), resistances: [...new Set(resistances)].slice(0, 3) };
+}
+
+function supplyDemandZones(candles, currentPrice) {
+  const supply = [];
+  const demand = [];
+  for (let i = 2; i < candles.length - 2; i += 1) {
+    const candle = candles[i];
+    const neighbours = candles.slice(i - 2, i).concat(candles.slice(i + 1, i + 3));
+    if (neighbours.every((other) => candle.high > other.high) && candle.high >= currentPrice) {
+      supply.push({ low: Math.min(candle.open, candle.close), high: candle.high });
+    }
+    if (neighbours.every((other) => candle.low < other.low) && candle.low <= currentPrice) {
+      demand.push({ low: candle.low, high: Math.max(candle.open, candle.close) });
+    }
+  }
+  const nearest = (zones) => zones
+    .sort((a, b) => Math.abs(currentPrice - (a.low + a.high) / 2) -
+      Math.abs(currentPrice - (b.low + b.high) / 2))
+    .slice(0, 3);
+  return {
+    supply: nearest(supply),
+    demand: nearest(demand),
+  };
 }
 
 function marketStructure(candles) {
@@ -227,11 +238,13 @@ function hasBreakoutRetest(candles, direction, volatility) {
 
 function snapshot(candles) {
   const closes = candles.map((candle) => candle.close);
+  const movingAverage20 = ema(closes, 20).at(-1) ?? null;
   const movingAverage50 = ema(closes, 50).at(-1) ?? null;
   const movingAverage200 = ema(closes, 200).at(-1) ?? null;
   const rsiValue = rsi(closes).at(-1) ?? null;
   const macdValues = macd(closes);
   return {
+    ema20: movingAverage20,
     ema50: movingAverage50,
     ema200: movingAverage200,
     rsi14: rsiValue,
@@ -242,131 +255,357 @@ function snapshot(candles) {
   };
 }
 
-export function analyzeMarket(input, { now = Date.now(), marketOpen = true } = {}) {
+function candleHistory(candles, timeframe) {
+  const duration = PERIODS[timeframe];
+  const gaps = [];
+  for (let index = 1; index < candles.length; index += 1) {
+    const previous = candles[index - 1];
+    const current = candles[index];
+    if (current.timestamp - previous.timestamp > duration * 1.5 &&
+        !expectedWeekendGap(previous, current, timeframe)) {
+      gaps.push({ from: previous.timestamp, to: current.timestamp });
+    }
+  }
+  return { count: candles.length, gaps, latest: candles.at(-1)?.timestamp ?? null };
+}
+
+function hasLiquiditySweep(candles, direction) {
+  if (candles.length < 12) return false;
+  const current = candles.at(-1);
+  const prior = candles.slice(-11, -1);
+  if (direction === "bullish") {
+    const low = Math.min(...prior.map((candle) => candle.low));
+    return current.low < low && current.close > low && current.close > current.open;
+  }
+  const high = Math.max(...prior.map((candle) => candle.high));
+  return current.high > high && current.close < high && current.close < current.open;
+}
+
+function hasFairValueGap(candles, direction) {
+  if (candles.length < 3) return false;
+  const first = candles.at(-3);
+  const last = candles.at(-1);
+  return direction === "bullish" ? last.low > first.high : last.high < first.low;
+}
+
+function sessionAnalysis(candles, now, direction, atrValue) {
+  const date = southAfricaDate(new Date(now));
+  const windows = [
+    { name: "Asian", start: 0, end: 9, volatility: "Typically lower" },
+    { name: "London", start: 9, end: 18, volatility: "Typically elevated" },
+    { name: "New York", start: 15, end: 24, volatility: "Typically elevated" },
+  ];
+  const parts = new Intl.DateTimeFormat("en-ZA", {
+    timeZone: "Africa/Johannesburg",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(now));
+  const currentHour = Number(parts.find((part) => part.type === "hour")?.value);
+  return windows.map((session) => {
+    const bars = candles.filter((candle) => {
+      const local = new Date(candle.timestamp + 2 * 60 * 60_000);
+      return southAfricaDate(new Date(candle.timestamp)) === date &&
+        local.getUTCHours() >= session.start && local.getUTCHours() < session.end;
+    });
+    const active = session.name === "Asian" ? currentHour < 9
+      : session.name === "London" ? currentHour >= 9 && currentHour < 18
+        : currentHour >= 15;
+    const up = bars.length ? bars.at(-1).close > bars[0].open : null;
+    const range = bars.length
+      ? { high: Math.max(...bars.map((bar) => bar.high)), low: Math.min(...bars.map((bar) => bar.low)) }
+      : null;
+    return {
+      name: session.name,
+      status: active ? "ACTIVE" : currentHour >= session.end ? "COMPLETED" : "UPCOMING",
+      direction: up == null ? "Unavailable" : up ? "Bullish" : "Bearish",
+      expectedVolatility: session.volatility,
+      high: range?.high ?? null,
+      low: range?.low ?? null,
+      potentialBreakout: range ? `Watch for a confirmed close beyond ${range.high.toFixed(5)} / ${range.low.toFixed(5)}; levels are session-to-date only.` : "Unavailable: no validated candles for this session.",
+      reversalRisk: range && atrValue != null
+        ? `A rejection at the session extreme may reverse; session range is ${(range.high - range.low) / PIP} pips versus M15 ATR ${(atrValue / PIP).toFixed(1)} pips.`
+        : "Unavailable: insufficient session range or ATR data.",
+      setupValid: direction === "bullish" || direction === "bearish" ? "Recheck the current setup against the latest close." : "No active setup confirmation.",
+    };
+  });
+}
+
+function makeOpportunity(direction, context) {
+  const {
+    candles, indicators, trends, structures, current, previous, levels,
+    gapCounts, spreadPips, now, marketOpen,
+  } = context;
+  const isBuy = direction === "BUY";
+  const trend = isBuy ? "bullish" : "bearish";
+  const factors = [];
+  let score = 0;
+  const add = (points, label) => {
+    score += points;
+    factors.push({ points, label });
+  };
+  for (const [timeframe, points] of [["D1", 16], ["H4", 15], ["H1", 12]]) {
+    if (trends[timeframe] === trend) add(points, `${timeframe} EMA structure is ${trend}.`);
+    else if (trends[timeframe] !== "unclear") add(-Math.round(points * 0.6), `${timeframe} trend conflicts with ${direction}.`);
+    else add(-8, `${timeframe} trend is unavailable; this cannot support a confirmed setup.`);
+  }
+  for (const timeframe of ["D1", "H4"]) {
+    const structure = structures[timeframe] ?? "";
+    if (isBuy && structure === "Higher highs and higher lows" ||
+        !isBuy && structure === "Lower highs and lower lows") {
+      add(9, `${timeframe} has ${structure.toLowerCase()}.`);
+    } else if (structure === "Mixed swing structure") {
+      add(-3, `${timeframe} swing structure is mixed.`);
+    } else if (structure === "Insufficient swing points") {
+      add(-3, `${timeframe} swing structure is unavailable.`);
+    }
+  }
+  for (const timeframe of ["H4", "H1"]) {
+    const item = indicators[timeframe];
+    if (item.rsi14 != null && item.macd != null && item.macdSignal != null &&
+        (isBuy
+          ? item.rsi14 >= 50 && item.rsi14 < 70 && item.macd > item.macdSignal
+          : item.rsi14 <= 50 && item.rsi14 > 30 && item.macd < item.macdSignal)) {
+      add(5, `${timeframe} RSI and MACD momentum support ${direction}.`);
+    } else if (item.rsi14 != null && item.macd != null && item.macdSignal != null) {
+      add(-2, `${timeframe} RSI/MACD momentum is not aligned.`);
+    }
+  }
+  const currentIndicators = indicators.M15;
+  if (currentIndicators.ema20 != null &&
+      (isBuy ? current.close > currentIndicators.ema20 : current.close < currentIndicators.ema20)) {
+    add(5, `M15 close is on the ${direction === "BUY" ? "bullish" : "bearish"} side of EMA 20.`);
+  }
+  if (currentIndicators.rsi14 != null &&
+      (isBuy ? currentIndicators.rsi14 >= 45 && currentIndicators.rsi14 < 70
+        : currentIndicators.rsi14 <= 55 && currentIndicators.rsi14 > 30)) {
+    add(3, `M15 RSI ${currentIndicators.rsi14.toFixed(1)} supports momentum without an extreme reading.`);
+  }
+  const candleConfirmation = isBuy
+    ? hasBullishConfirmation(previous, current)
+    : hasBearishConfirmation(previous, current);
+  if (candleConfirmation) add(9, `M15 candle shows ${isBuy ? "bullish" : "bearish"} rejection/engulfing confirmation.`);
+  const breakoutRetest = hasBreakoutRetest(candles.M15, trend, currentIndicators.atr14);
+  if (breakoutRetest) add(9, "M15 breakout and retest are confirmed by closed candles.");
+  if (hasLiquiditySweep(candles.M15, trend)) add(6, `M15 swept nearby ${isBuy ? "sell-side" : "buy-side"} liquidity and closed back through it.`);
+  if (hasFairValueGap(candles.M15, trend)) add(3, "A three-candle M15 fair-value gap is identifiable.");
+  const nearbyLevels = isBuy ? levels.supports : levels.resistances;
+  if (nearbyLevels?.length) {
+    const distance = Math.abs(current.close - nearbyLevels[0]);
+    if (distance <= (currentIndicators.atr14 ?? 0) * 0.5) add(4, `Price is near validated ${isBuy ? "support" : "resistance"}.`);
+  }
+  const zones = context.zones?.[isBuy ? "demand" : "supply"] ?? [];
+  if (zones.some((zone) =>
+    current.close >= zone.low - (currentIndicators.atr14 ?? 0) * 0.25 &&
+    current.close <= zone.high + (currentIndicators.atr14 ?? 0) * 0.25
+  )) add(5, `Price is interacting with a confirmed ${isBuy ? "demand" : "supply"} zone.`);
+  if (gapCounts > 0) add(-Math.min(12, gapCounts * 2), `History contains ${gapCounts} unexpected candle gap(s); confidence is reduced.`);
+  if (spreadPips != null && spreadPips > 2.5) add(-15, `Current spread ${spreadPips.toFixed(1)} pips exceeds the 2.5-pip research limit.`);
+
+  const atrValue = currentIndicators.atr14;
+  const rawStopDistance = Number.isFinite(atrValue) && atrValue > 0 ? atrValue * 1.2 : null;
+  const stopDistance = rawStopDistance == null ? null : Math.max(rawStopDistance, 5.5 * PIP);
+  const stop = stopDistance == null ? null : isBuy
+    ? Math.min(current.low, current.close - stopDistance)
+    : Math.max(current.high, current.close + stopDistance);
+  const entryZone = stop == null ? null : {
+    low: Number((current.close - (isBuy ? 0.15 : 0.05) * atrValue).toFixed(5)),
+    high: Number((current.close + (isBuy ? 0.05 : 0.15) * atrValue).toFixed(5)),
+  };
+  const entryPrice = entryZone ? (entryZone.low + entryZone.high) / 2 : current.close;
+  const stopPips = stop == null ? null : Math.abs(entryPrice - stop) / PIP;
+  const targetDistance = stop == null ? null : Math.abs(entryPrice - stop) * 2;
+  const directionAligned = [trends.D1, trends.H4, trends.H1].every((item) => item === trend);
+  const momentumAligned = ["H4", "H1"].every((timeframe) => {
+    const item = indicators[timeframe];
+    return item.rsi14 != null && item.macd != null && item.macdSignal != null &&
+      (isBuy ? item.rsi14 >= 50 && item.rsi14 < 70 && item.macd > item.macdSignal
+        : item.rsi14 <= 50 && item.rsi14 > 30 && item.macd < item.macdSignal);
+  });
+  const pullback = hasPullback(candles.H1, trend);
+  if (pullback) add(6, `H1 ${trend} pullback is confirmed against EMA 20.`);
+  const confirmation = candleConfirmation && (breakoutRetest || pullback);
+  const priceFresh = now - current.timestamp <= 45 * 60_000;
+  const spreadAllowed = Number.isFinite(spreadPips) && spreadPips <= 2.5;
+  const expiry = southAfricaDate(new Date(now));
+  const expiryAt = new Date(`${expiry}T20:00:00.000Z`).toISOString();
+  const notExpired = now < Date.parse(expiryAt);
+  const active = score >= 68 && directionAligned && momentumAligned && confirmation &&
+    stopPips != null && stopPips >= 5 && stopPips <= 35 && priceFresh && marketOpen && spreadAllowed && notExpired;
+  const pendingReasons = [];
+  if (!directionAligned) pendingReasons.push("D1, H4 and H1 are not fully aligned.");
+  if (!momentumAligned) pendingReasons.push("Higher-timeframe RSI/MACD confirmation is incomplete.");
+  if (!confirmation) pendingReasons.push("Wait for a closed M15 reversal plus H1 pullback or M15 breakout retest.");
+  if (!priceFresh) pendingReasons.push("Latest M15 candle is stale.");
+  if (!marketOpen) pendingReasons.push("Market is closed; setup cannot be actionable.");
+  if (!spreadAllowed) pendingReasons.push("Spread exceeds the configured research limit.");
+  if (!notExpired) pendingReasons.push("The setup has expired at 22:00 SAST.");
+  if (stopPips == null || stopPips < 5 || stopPips > 35) pendingReasons.push("A valid 5–35 pip ATR-based stop is unavailable.");
+  const status = active ? "ACTIVE" : !notExpired || score < 35 || stop == null ? "INVALIDATED" : "PENDING";
+  return {
+    instrument: "GBP/USD",
+    direction,
+    status,
+    score: Math.max(0, Math.min(100, Math.round(score))),
+    confidence: Math.max(0, Math.min(100, Math.round(score))),
+    factors,
+    reasons: status === "ACTIVE"
+      ? factors.filter((factor) => factor.points > 0).map((factor) => factor.label)
+      : [...factors.filter((factor) => factor.points > 0).map((factor) => factor.label), ...pendingReasons],
+    entryZone,
+    stopLoss: stop == null ? null : Number(stop.toFixed(5)),
+    takeProfits: stop == null ? [] : [1, 2, 3].map((multiple) =>
+      Number((entryPrice + (isBuy ? 1 : -1) * targetDistance * multiple / 2).toFixed(5))),
+    riskReward: stop == null ? null : 2,
+    stopPips,
+    requiredConfirmation: active ? "Monitor the next closed M15 candle; no order is placed." : pendingReasons[0] ?? "Confirm spread and a closed M15 entry trigger.",
+    invalidation: isBuy
+      ? `Close below ${stop == null ? "the latest validated swing low" : stop.toFixed(5)} or a confirmed bearish D1/H4 structure invalidates this BUY idea.`
+      : `Close above ${stop == null ? "the latest validated swing high" : stop.toFixed(5)} or a confirmed bullish D1/H4 structure invalidates this SELL idea.`,
+    expiresAt: expiryAt,
+  };
+}
+
+export function analyzeMarket(input, {
+  now = Date.now(),
+  marketOpen = true,
+  spreadPips = null,
+  quote = null,
+  source = "Unavailable",
+} = {}) {
   const timeframes = ["D1", "H4", "H1", "M15"];
-  const candles = Object.fromEntries(timeframes.map((timeframe) => [timeframe, input[timeframe] ?? []]));
-  const minimumBars = { D1: 210, H4: 210, H1: 210, M15: 50 };
+  const rawCandles = Object.fromEntries(timeframes.map((timeframe) => [
+    timeframe,
+    Array.isArray(input?.[timeframe]) ? input[timeframe] : [],
+  ]));
+  const duplicateCandles = Object.fromEntries(timeframes.map((timeframe) => {
+    const validTimes = rawCandles[timeframe]
+      .filter((candle) => candle && Number.isFinite(candle.timestamp) &&
+        candle.timestamp % PERIODS[timeframe] === 0)
+      .map((candle) => candle.timestamp);
+    return [timeframe, validTimes.length - new Set(validTimes).size];
+  }));
+  const candles = Object.fromEntries(timeframes.map((timeframe) => [
+    timeframe,
+    rawCandles[timeframe].filter((candle) => candle && Number.isFinite(candle.timestamp) &&
+      candle.timestamp % PERIODS[timeframe] === 0 &&
+      [candle.open, candle.high, candle.low, candle.close].every(Number.isFinite) &&
+      candle.low > 0 && candle.high >= Math.max(candle.open, candle.close, candle.low) &&
+      candle.low <= Math.min(candle.open, candle.close, candle.high))
+      .sort((a, b) => a.timestamp - b.timestamp)
+      .filter((candle, index, list) => index === 0 || candle.timestamp !== list[index - 1].timestamp),
+  ]));
+  const minimumBars = { D1: 200, H4: 200, H1: 200, M15: 30 };
   const missing = timeframes.filter((timeframe) => candles[timeframe].length < minimumBars[timeframe]);
-  const gaps = timeframes.filter((timeframe) => candles[timeframe].length > 1 &&
-    hasUnexpectedGap(candles[timeframe], timeframe));
+  const history = Object.fromEntries(timeframes.map((timeframe) => [timeframe, candleHistory(candles[timeframe], timeframe)]));
+  const gaps = timeframes.filter((timeframe) => history[timeframe].gaps.length > 0);
   const latest = candles.M15.at(-1);
   const stale = !latest || now - latest.timestamp > 45 * 60_000;
+  const indicators = Object.fromEntries(timeframes.map((timeframe) => [timeframe, snapshot(candles[timeframe])]));
+  const trends = Object.fromEntries(timeframes.map((timeframe) => [timeframe, trendFor(candles[timeframe])]));
+  const structures = Object.fromEntries(["D1", "H4", "H1", "M15"].map((timeframe) =>
+    [timeframe, marketStructure(candles[timeframe])]));
+  const price = quote?.price ?? latest?.close ?? null;
   const result = {
     generatedAt: new Date(now).toISOString(),
     recommendation: "NO TRADE",
-    direction: "Unclear",
+    direction: trends.D1 === "unclear" ? "Unavailable" : trends.D1,
     bias: "Neutral",
     reasons: [],
-    levels: { support: [], resistance: [], previousDayHigh: null, previousDayLow: null, averageDailyRange: null },
-    entryZone: null,
-    stopLoss: null,
-    takeProfit: null,
-    riskReward: null,
-    indicators: {},
+    levels: { supports: [], resistances: [], previousDayHigh: null, previousDayLow: null, averageDailyRange: null },
+    zones: { demand: [], supply: [] },
+    entryZone: null, stopLoss: null, takeProfit: null, takeProfits: [],
+    riskReward: null, indicators, trends, structure: structures,
     stale,
     marketOpen,
+    source,
+    dataReliability: {
+      status: missing.length ? "PARTIAL" : gaps.length ? "GAPS DETECTED" : stale ? "STALE" : "VALIDATED",
+      missingTimeframes: missing,
+      unexpectedGaps: Object.fromEntries(gaps.map((timeframe) => [timeframe, history[timeframe].gaps.length])),
+      duplicateCandles,
+      history,
+      note: missing.length ? `Unavailable or insufficient indicator history: ${missing.join(", ")}.` :
+        gaps.length ? `Validated candles remain usable, but gaps exist in ${gaps.join(", ")}; confidence is reduced.` :
+          timeframes.some((timeframe) => duplicateCandles[timeframe] > 0)
+            ? "Duplicate candles were removed before indicator calculation."
+            :
+          "Available candles passed OHLC, timestamp and duplicate checks.",
+    },
+    opportunities: [],
+    sessions: [],
+    price,
+    multiTimeframe: {
+      trends,
+      agreement: ["D1", "H4", "H1"].every((timeframe) => trends[timeframe] === trends.D1 && trends.D1 !== "unclear")
+        ? "D1, H4 and H1 agree"
+        : "Timeframes conflict or are unavailable",
+      entryTimeframe: "M15",
+    },
   };
-
-  if (missing.length) {
-    result.reasons.push(`Not enough complete candles for ${missing.join(", ")}; no signal was calculated.`);
-    return result;
-  }
-  if (gaps.length) {
-    result.reasons.push(`Unexpected missing-candle gaps were found in ${gaps.join(", ")}; no signal was calculated.`);
-    return result;
-  }
   const d1 = candles.D1;
-  const h4 = candles.H4;
-  const h1 = candles.H1;
-  const m15 = candles.M15;
-  const d1Trend = trendFor(d1);
-  const h4Trend = trendFor(h4);
-  const h1Trend = trendFor(h1);
-  const indicators = Object.fromEntries(timeframes.map((timeframe) => [timeframe, snapshot(candles[timeframe])]));
-  const current = m15.at(-1);
-  const previous = m15.at(-2);
-  const bullish = d1Trend === "bullish" && h4Trend === "bullish" && h1Trend === "bullish";
-  const bearish = d1Trend === "bearish" && h4Trend === "bearish" && h1Trend === "bearish";
-  const bullishMomentum = [indicators.H4, indicators.H1].every((item) =>
-    item.macd != null && item.macdSignal != null && item.macd > item.macdSignal && item.rsi14 >= 50 && item.rsi14 < 70
-  );
-  const bearishMomentum = [indicators.H4, indicators.H1].every((item) =>
-    item.macd != null && item.macdSignal != null && item.macd < item.macdSignal && item.rsi14 <= 50 && item.rsi14 > 30
-  );
-  const alignedBullish = bullish && bullishMomentum;
-  const alignedBearish = bearish && bearishMomentum;
-  const candleConfirmation = alignedBullish ? hasBullishConfirmation(previous, current) :
-    alignedBearish ? hasBearishConfirmation(previous, current) : false;
-  const atrValue = indicators.M15.atr14;
-  const pullback = alignedBullish ? hasPullback(h1, "bullish") :
-    alignedBearish ? hasPullback(h1, "bearish") : false;
-  const breakoutRetest = alignedBullish ? hasBreakoutRetest(m15, "bullish", atrValue) :
-    alignedBearish ? hasBreakoutRetest(m15, "bearish", atrValue) : false;
-  const confirmation = candleConfirmation && (pullback || breakoutRetest);
-  const rawStopDistance = atrValue == null ? null : atrValue * 1.2;
-  const recent = m15.slice(-6, -1);
-  const entry = current.close;
-  const todayCandles = m15.filter((candle) =>
+  const current = candles.M15.at(-1);
+  const previous = candles.M15.at(-2);
+  const todayCandles = candles.M15.filter((candle) =>
     southAfricaDate(new Date(candle.timestamp)) === southAfricaDate(new Date(now))
   );
-
-  result.direction = d1Trend === h4Trend && d1Trend !== "mixed" ? d1Trend : "Mixed";
-  result.indicators = indicators;
-  result.structure = { D1: marketStructure(d1), H4: marketStructure(h4) };
-  result.levels = {
-    ...swingLevels(d1.slice(-100), entry),
-    todayHigh: todayCandles.length ? Math.max(...todayCandles.map((candle) => candle.high)) : null,
-    todayLow: todayCandles.length ? Math.min(...todayCandles.map((candle) => candle.low)) : null,
-    previousDayHigh: d1.at(-1)?.high ?? null,
-    previousDayLow: d1.at(-1)?.low ?? null,
-    averageDailyRange: d1.slice(-14).reduce((sum, candle) => sum + candle.high - candle.low, 0) / 14,
-  };
-
-  if (!marketOpen) {
-    result.reasons.push("The forex market is closed; wait for a fresh session before considering a setup.");
-    return result;
+  if (price != null) {
+    result.levels = {
+      ...swingLevels(d1.slice(-100), price),
+      todayHigh: todayCandles.length ? Math.max(...todayCandles.map((candle) => candle.high)) : null,
+      todayLow: todayCandles.length ? Math.min(...todayCandles.map((candle) => candle.low)) : null,
+      previousDayHigh: d1.at(-1)?.high ?? null,
+      previousDayLow: d1.at(-1)?.low ?? null,
+      averageDailyRange: d1.length >= 14
+        ? d1.slice(-14).reduce((sum, candle) => sum + candle.high - candle.low, 0) / 14
+        : null,
+    };
+    result.zones = supplyDemandZones(d1.slice(-100), price);
   }
-  if (stale) {
-    result.reasons.push("The latest complete 15-minute candle is more than 45 minutes old; data is stale.");
-    return result;
-  }
-  result.bias = alignedBullish ? "Bullish" : alignedBearish ? "Bearish" : "Neutral";
-
-  if (!bullish && !bearish) result.reasons.push("Daily, four-hour and one-hour EMA trends do not all agree.");
-  if (bullish && !bullishMomentum) result.reasons.push("Four-hour or one-hour RSI/MACD momentum conflicts with a bullish setup.");
-  if (bearish && !bearishMomentum) result.reasons.push("Four-hour or one-hour RSI/MACD momentum conflicts with a bearish setup.");
-  if ((alignedBullish || alignedBearish) && !candleConfirmation) {
-    result.reasons.push("The latest 15-minute candle has no clear reversal confirmation.");
-  }
-  if ((alignedBullish || alignedBearish) && !pullback && !breakoutRetest) {
-    result.reasons.push("No one-hour EMA pullback or 15-minute breakout-and-retest setup was confirmed.");
-  }
-  if (!Number.isFinite(rawStopDistance) || rawStopDistance <= 0) result.reasons.push("A reliable 15-minute ATR is unavailable.");
-
-  if (alignedBullish || alignedBearish) {
-    const stop = alignedBullish
-      ? Math.min(...recent.map((candle) => candle.low), entry - rawStopDistance) - atrValue * 0.1
-      : Math.max(...recent.map((candle) => candle.high), entry + rawStopDistance) + atrValue * 0.1;
-    const stopPips = Math.abs(entry - stop) / PIP;
-    if (stopPips < 5 || stopPips > 35) result.reasons.push("The stop distance is outside the conservative 5–35 pip range.");
-    if (confirmation && stopPips >= 5 && stopPips <= 35) {
-      result.recommendation = alignedBullish ? "BUY" : "SELL";
-      result.entryZone = { low: Math.min(entry, current.open), high: Math.max(entry, current.open) };
-      result.stopLoss = stop;
-      result.takeProfit = bullish ? entry + (entry - stop) * 2 : entry - (stop - entry) * 2;
-      result.riskReward = 2;
+  if (current && previous) {
+    const context = {
+      candles, indicators, trends, structures,
+      current, previous, levels: result.levels,
+      zones: result.zones,
+      gapCounts: gaps.reduce((sum, timeframe) => sum + history[timeframe].gaps.length, 0),
+      spreadPips, now, marketOpen,
+    };
+    result.opportunities = ["BUY", "SELL"].map((direction) => makeOpportunity(direction, context))
+      .sort((a, b) => b.score - a.score);
+    result.sessions = sessionAnalysis(candles.M15, now, trends.H1, indicators.M15.atr14);
+    const active = result.opportunities.find((opportunity) => opportunity.status === "ACTIVE");
+    if (active) {
+      result.recommendation = active.direction;
+      result.direction = trends.D1;
+      result.bias = active.direction === "BUY" ? "Bullish" : "Bearish";
+      result.entryZone = active.entryZone;
+      result.stopLoss = active.stopLoss;
+      result.takeProfit = active.takeProfits[1];
+      result.takeProfits = active.takeProfits;
+      result.riskReward = active.riskReward;
+      result.reasons = active.reasons;
+    } else {
       result.reasons = [
-        `${d1Trend}, four-hour and one-hour trends align.`,
-        pullback
-          ? `A one-hour ${alignedBullish ? "bullish" : "bearish"} pullback and 15-minute reversal candle confirm the direction.`
-          : `A 15-minute ${alignedBullish ? "bullish" : "bearish"} breakout retest and reversal candle confirm the direction.`,
-        "The proposed target is twice the planned stop distance before trading costs.",
+        ...missing.map((timeframe) => `${timeframe} indicator history unavailable or insufficient (${candles[timeframe].length}/${minimumBars[timeframe]} closed candles).`),
+        ...gaps.map((timeframe) => `Unexpected missing-candle gaps detected in ${timeframe}; remaining validated candles are still analysed with reduced confidence.`),
+        ...result.opportunities.slice(0, 2).map((opportunity) =>
+          `${opportunity.direction} ${opportunity.status.toLowerCase()} candidate scored ${opportunity.score}/100: ${opportunity.reasons[0] ?? "confluence remains insufficient"}`),
       ];
     }
+  } else {
+    result.reasons.push(`M15 entry analysis unavailable: ${candles.M15.length} validated closed candles are available.`);
+    result.sessions = sessionAnalysis(candles.M15, now, trends.H1, indicators.M15.atr14);
+    result.opportunities = ["BUY", "SELL"].map((direction) => ({
+      instrument: "GBP/USD", direction, status: "INVALIDATED", score: 0, confidence: 0,
+      factors: [], reasons: ["No two recent validated M15 candles; no entry or price levels are available."],
+      entryZone: null, stopLoss: null, takeProfits: [], riskReward: null,
+      requiredConfirmation: "Wait for validated closed M15 candles.",
+      invalidation: "No setup exists to invalidate.", expiresAt: null,
+    }));
   }
-  if (result.recommendation === "NO TRADE" && !result.reasons.length) {
-    result.reasons.push("No conservative setup met every confirmation rule.");
-  }
+  if (missing.length) result.reasons.unshift(`Briefing is partial; indicators unavailable for ${missing.join(", ")}. Available timeframes are still analysed.`);
+  if (stale) result.reasons.push("The latest complete M15 candle is more than 45 minutes old; no setup can be ACTIVE.");
+  if (!marketOpen) result.reasons.push("The forex market is closed; price and structure are informational only.");
+  if (!result.reasons.length) result.reasons.push("No multi-factor setup has sufficient confluence; continue monitoring without forcing a trade.");
   return result;
 }
 

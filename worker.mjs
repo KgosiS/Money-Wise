@@ -1,4 +1,9 @@
-import { analyzeMarket, normalizeCandles, southAfricaDate } from "./analysis.mjs";
+import {
+  analyzeMarket,
+  calculatePositionRisk,
+  normalizeCandles,
+  southAfricaDate,
+} from "./analysis.mjs";
 import {
   decryptProviderToken,
   encryptProviderToken,
@@ -34,6 +39,8 @@ const TIMEFRAMES = {
   H4: { interval: "4h", duration: 4 * 60 * 60_000 },
   D1: { interval: "1d", duration: 24 * 60 * 60_000 },
 };
+const YAHOO_INTERVALS = { M15: "15m", H1: "1h", H4: "1h", D1: "1d" };
+const HISTORY_MINIMUMS = { M15: 30, H1: 200, H4: 200, D1: 200 };
 const LOGIN_RATE_WINDOW_MS = 15 * 60_000;
 const LOGIN_RATE_LIMIT = 6;
 
@@ -1448,6 +1455,121 @@ function providerCandleResponse(body, timeframe) {
   return {
     candles: normalizeCandles(body.bars, timeframe),
     forming: body.bars.find((bar) => bar && bar.isOpen === true) ?? null,
+    duplicateCount: duplicateCandleCount(body.bars),
+  };
+}
+
+function duplicateCandleCount(rows) {
+  const seen = new Set();
+  let duplicates = 0;
+  for (const row of rows) {
+    const rawTime = row?.openTime ?? row?.datetime ?? row?.timestamp ?? row?.time;
+    const time = typeof rawTime === "number" ? rawTime : Date.parse(rawTime);
+    if (!Number.isFinite(time)) continue;
+    if (seen.has(time)) duplicates += 1;
+    else seen.add(time);
+  }
+  return duplicates;
+}
+
+function needsCandleRecovery(candles, timeframe) {
+  if (candles.length < HISTORY_MINIMUMS[timeframe]) return true;
+  const duration = TIMEFRAMES[timeframe].duration;
+  for (let index = 1; index < candles.length; index += 1) {
+    const previous = candles[index - 1];
+    const current = candles[index];
+    const previousDay = new Date(previous.timestamp).getUTCDay();
+    const currentDay = new Date(current.timestamp).getUTCDay();
+    const expectedWeekend = previousDay === 5 &&
+      (timeframe === "D1" ? currentDay === 1 || currentDay === 2 : currentDay === 0 || currentDay === 1);
+    if (current.timestamp - previous.timestamp > duration * 1.5 && !expectedWeekend) return true;
+  }
+  return false;
+}
+
+export function mergeCandleHistory(primary, fallback, timeframe) {
+  const candles = new Map(primary.map((candle) => [candle.timestamp, candle]));
+  for (const candle of fallback) {
+    if (!candles.has(candle.timestamp)) candles.set(candle.timestamp, candle);
+  }
+  return normalizeCandles([...candles.values()], timeframe);
+}
+
+export function parseYahooChart(body, timeframe, now = Date.now()) {
+  const result = body?.chart?.result?.[0];
+  if (!result || result.meta?.symbol !== "GBPUSD=X" || !Array.isArray(result.timestamp)) {
+    throw new Error("Yahoo Finance returned no GBP/USD chart history.");
+  }
+  const quote = result.indicators?.quote?.[0];
+  if (!quote || !["open", "high", "low", "close"].every((key) => Array.isArray(quote[key]))) {
+    throw new Error("Yahoo Finance returned incomplete GBP/USD OHLC arrays.");
+  }
+  const hourlyBars = result.timestamp.map((seconds, index) => ({
+    datetime: new Date(Number(seconds) * 1000).toISOString(),
+    open: quote.open[index],
+    high: quote.high[index],
+    low: quote.low[index],
+    close: quote.close[index],
+    volume: quote.volume?.[index] ?? 0,
+  }));
+  if (timeframe !== "H4") return normalizeCandles(hourlyBars, timeframe, now);
+  const hourly = normalizeCandles(hourlyBars, "H1", now);
+  const buckets = new Map();
+  for (const candle of hourly) {
+    const bucket = Math.floor(candle.timestamp / TIMEFRAMES.H4.duration) * TIMEFRAMES.H4.duration;
+    const bars = buckets.get(bucket) ?? [];
+    bars.push(candle);
+    buckets.set(bucket, bars);
+  }
+  const fourHourBars = [];
+  for (const [timestamp, bars] of buckets) {
+    bars.sort((a, b) => a.timestamp - b.timestamp);
+    if (bars.length !== 4 || bars.some((bar, index) =>
+      bar.timestamp !== timestamp + index * TIMEFRAMES.H1.duration)) continue;
+    fourHourBars.push({
+      datetime: new Date(timestamp).toISOString(),
+      open: bars[0].open,
+      high: Math.max(...bars.map((bar) => bar.high)),
+      low: Math.min(...bars.map((bar) => bar.low)),
+      close: bars[3].close,
+      volume: bars.reduce((sum, bar) => sum + bar.volume, 0),
+    });
+  }
+  return normalizeCandles(fourHourBars, "H4", now);
+}
+
+async function yahooRequest(timeframe) {
+  const interval = YAHOO_INTERVALS[timeframe] ?? "1d";
+  const range = timeframe === "M15" ? "60d" : timeframe === "D1" ? "5y" : "2y";
+  const url = new URL("https://query1.finance.yahoo.com/v8/finance/chart/GBPUSD=X");
+  url.searchParams.set("interval", interval);
+  url.searchParams.set("range", range);
+  const response = await fetch(url, { headers: { accept: "application/json" } });
+  if (!response.ok) throw new Error(`Yahoo Finance returned HTTP ${response.status}.`);
+  return response.json();
+}
+
+async function yahooQuote() {
+  const chart = await yahooRequest("H1");
+  const metadata = chart?.chart?.result?.[0]?.meta;
+  const timestamp = Number(metadata?.regularMarketTime) * 1000;
+  const price = Number(metadata?.regularMarketPrice);
+  if (!Number.isFinite(timestamp) || !Number.isFinite(price) || price <= 0) {
+    throw new Error("Yahoo Finance did not provide a timestamped GBP/USD price.");
+  }
+  return {
+    bid: null,
+    ask: null,
+    price,
+    spread: null,
+    quoteTimestamp: timestamp,
+    source: "Yahoo Finance chart (indicative; delayed)",
+    marketState: "unknown",
+    stale: Date.now() - timestamp > 5 * 60_000,
+    quoteAgeSeconds: Math.max(0, Math.floor((Date.now() - timestamp) / 1000)),
+    lastQuoteAt: null,
+    high: null,
+    low: null,
   };
 }
 
@@ -1496,8 +1618,10 @@ async function cachedProviderData(cacheKey, load, env, maxAge = MARKET_CACHE_MS)
   if (cached && now - cached.fetched_at < maxAge) {
     return { data: JSON.parse(cached.payload_json), fetchedAt: cached.fetched_at, stale: false };
   }
-  const cooldown = await env.DB.prepare("SELECT payload_json, fetched_at FROM market_cache WHERE cache_key = ?")
-    .bind("biquote:cooldown").first();
+  const cooldown = cacheKey.startsWith("biquote:")
+    ? await env.DB.prepare("SELECT payload_json, fetched_at FROM market_cache WHERE cache_key = ?")
+      .bind("biquote:cooldown").first()
+    : null;
   if (cooldown && cooldown.fetched_at > now) {
     const retryAfter = Math.max(1, Math.ceil((cooldown.fetched_at - now) / 1000));
     if (cached) {
@@ -1573,58 +1697,284 @@ function newYorkMarketOpen(now) {
   return weekday !== "Fri" || hour < 17;
 }
 
-async function handleMarket(env) {
+export async function sizeOpportunitiesForUser(analysis, env, userId, settings, quote) {
+  const day = southAfricaDate();
+  const [daily, openTrades, todayTrades] = await Promise.all([
+    env.DB.prepare(
+      "SELECT COALESCE(SUM(pnl_zar), 0) AS realized FROM trades WHERE user_id = ? AND status = 'CLOSED' AND exit_day = ?"
+    ).bind(userId, day).first(),
+    env.DB.prepare(
+      "SELECT side, entry, stop_loss, units FROM trades WHERE user_id = ? AND status = 'OPEN'"
+    ).bind(userId).all(),
+    env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM trades WHERE user_id = ? AND trading_day = ?"
+    ).bind(userId, day).first(),
+  ]);
+  const spreadPips = Number.isFinite(quote?.spread)
+    ? quote.spread / 0.0001
+    : Number(settings.spreadPips);
+  const commissionPips = Number(settings.commissionPerStandardLotZar) / (Number(settings.usdZar) * 10);
+  const openRisk = openTrades.results.reduce((sum, trade) => {
+    const stopPips = Math.abs(Number(trade.entry) - Number(trade.stop_loss)) / 0.0001;
+    return sum + Number(trade.units) * (stopPips + Number(settings.spreadPips) + commissionPips) *
+      0.0001 * Number(settings.usdZar);
+  }, 0);
+  const maxDailyLossZar = Number(settings.balanceZar) * Number(settings.maxDailyLossPercent) / 100;
+  for (const opportunity of analysis.opportunities ?? []) {
+    if (!Number.isFinite(opportunity.stopPips) || opportunity.stopPips <= 0) continue;
+    const sizing = calculatePositionRisk({
+      balanceZar: Number(settings.balanceZar),
+      riskPercent: Number(settings.riskPercent),
+      stopPips: opportunity.stopPips,
+      spreadPips,
+      commissionPerStandardLotZar: Number(settings.commissionPerStandardLotZar),
+      usdZar: Number(settings.usdZar),
+      minimumUnits: Number(settings.minimumUnits),
+      unitStep: Number(settings.unitStep),
+    });
+    opportunity.entryPrice = opportunity.entryZone
+      ? Number(((opportunity.entryZone.low + opportunity.entryZone.high) / 2).toFixed(5))
+      : null;
+    opportunity.risk = sizing;
+    opportunity.risk.status = sizing.positionTooLarge ? "UNSUITABLE CAPITAL" : "WITHIN TRADE LIMIT";
+    if (opportunity.status !== "ACTIVE") continue;
+    if (sizing.positionTooLarge) {
+      opportunity.status = "PENDING";
+      opportunity.risk.status = "UNSUITABLE CAPITAL";
+      opportunity.reasons.push("The broker minimum exceeds the configured ZAR risk budget.");
+    } else if (Number(todayTrades.count) >= Number(settings.maxTradesPerDay)) {
+      opportunity.status = "PENDING";
+      opportunity.risk.status = "DAILY TRADE LIMIT";
+      opportunity.reasons.push("Configured maximum daily trade count has been reached.");
+    } else if (Number(daily.realized) <= -maxDailyLossZar ||
+        Number(daily.realized) - openRisk - sizing.estimatedRiskZar <= -maxDailyLossZar) {
+      opportunity.status = "PENDING";
+      opportunity.risk.status = "DAILY LOSS LIMIT";
+      opportunity.reasons.push("The configured maximum daily loss would be exceeded.");
+    }
+  }
+  const active = analysis.opportunities?.find((opportunity) => opportunity.status === "ACTIVE");
+  if (!active) {
+    analysis.recommendation = "NO TRADE";
+    analysis.entryZone = null;
+    analysis.stopLoss = null;
+    analysis.takeProfit = null;
+    analysis.takeProfits = [];
+    analysis.riskReward = null;
+  }
+}
+
+async function handleMarket(env, user = null) {
   try {
     const keys = ["quote", ...Object.keys(TIMEFRAMES)];
-    const results = await Promise.all(keys.map((key) => cachedProviderData(`biquote:${key}`, async () => {
-      if (key === "quote") return parseBiQuote(await providerRequest("/api/GBPUSD"));
-      const { interval } = TIMEFRAMES[key];
-      return providerCandleResponse(await providerRequest(`/api/GBPUSD/ohlc`, { interval, limit: "1000" }), key);
-    }, env, key === "quote" ? QUOTE_CACHE_MS : MARKET_CACHE_MS)));
+    const results = await Promise.all(keys.map(async (key) => {
+      let primaryResult = null;
+      let primaryError = "BiQuote returned stale data.";
+      try {
+        primaryResult = await cachedProviderData(`biquote:${key}`, async () => {
+          if (key === "quote") return parseBiQuote(await providerRequest("/api/GBPUSD"));
+          const { interval } = TIMEFRAMES[key];
+          return providerCandleResponse(await providerRequest(`/api/GBPUSD/ohlc`, { interval, limit: "1000" }), key);
+        }, env, key === "quote" ? QUOTE_CACHE_MS : MARKET_CACHE_MS);
+        if (!primaryResult.stale) {
+          if (key === "quote" || !needsCandleRecovery(primaryResult.data.candles, key)) {
+            return { ...primaryResult, source: "BiQuote" };
+          }
+          try {
+            const fallback = await cachedProviderData(`yahoo:${key}`, async () => {
+              const chart = await yahooRequest(key);
+              return {
+                candles: parseYahooChart(chart, key),
+                forming: null,
+                duplicateCount: duplicateCandleCount(
+                  (chart?.chart?.result?.[0]?.timestamp ?? []).map((time) => ({ time: Number(time) * 1000 })),
+                ),
+              };
+            }, env, MARKET_CACHE_MS);
+            const mergedCandles = mergeCandleHistory(
+              primaryResult.data.candles,
+              fallback.data.candles,
+              key,
+            );
+            const recovered = mergedCandles.length - primaryResult.data.candles.length;
+            return recovered > 0
+              ? {
+                ...primaryResult,
+                data: { ...primaryResult.data, candles: mergedCandles },
+                source: "BiQuote + Yahoo Finance",
+                recoveredCandles: recovered,
+              }
+              : {
+                ...primaryResult,
+                source: "BiQuote",
+                error: `History is incomplete and Yahoo Finance had no additional aligned ${key} candles.`,
+              };
+          } catch (recoveryError) {
+            return {
+              ...primaryResult,
+              source: "BiQuote",
+              error: `History is incomplete; Yahoo Finance recovery failed: ${recoveryError.message}`,
+            };
+          }
+        }
+      } catch (biquoteError) {
+        primaryError = biquoteError.message;
+        primaryResult = null;
+      }
+      try {
+        const result = await cachedProviderData(`yahoo:${key}`, async () => {
+          if (key === "quote") return yahooQuote();
+          const chart = await yahooRequest(key);
+          return {
+            candles: parseYahooChart(chart, key),
+            forming: null,
+            duplicateCount: duplicateCandleCount(
+              (chart?.chart?.result?.[0]?.timestamp ?? []).map((time) => ({ time: Number(time) * 1000 })),
+            ),
+          };
+        }, env, key === "quote" ? QUOTE_CACHE_MS : MARKET_CACHE_MS);
+        return { ...result, source: "Yahoo Finance", error: "BiQuote unavailable or stale; using Yahoo Finance fallback." };
+      } catch (yahooError) {
+        if (primaryResult) {
+          return {
+            ...primaryResult,
+            source: "BiQuote (cached)",
+            error: `BiQuote data is stale; Yahoo Finance fallback unavailable: ${yahooError.message}`,
+          };
+        }
+        if (key === "quote") {
+          return {
+            data: null, fetchedAt: 0, stale: true, source: "Unavailable",
+            error: `BiQuote unavailable: ${primaryError}; Yahoo Finance unavailable: ${yahooError.message}`,
+          };
+        }
+        const stored = await storedCandles(env, key);
+        if (stored.length) {
+          return {
+            data: { candles: stored, forming: null },
+            fetchedAt: 0,
+            stale: true,
+            source: "Stored validated history",
+            error: `Live providers unavailable: ${yahooError.message}`,
+          };
+        }
+        return {
+          data: { candles: [], forming: null },
+          fetchedAt: 0,
+          stale: true,
+          source: "Unavailable",
+          error: `BiQuote unavailable: ${primaryError}; Yahoo Finance unavailable: ${yahooError.message}`,
+        };
+      }
+    }));
 
     const byKey = Object.fromEntries(keys.map((key, index) => [key, results[index]]));
     const now = Date.now();
     const candles = {};
     const forming = {};
     for (const timeframe of Object.keys(TIMEFRAMES)) {
-      const rows = byKey[timeframe].data.candles;
+      const rows = byKey[timeframe].data.candles ?? [];
       await storeCandles(env, timeframe, rows);
       candles[timeframe] = await storedCandles(env, timeframe);
       forming[timeframe] = normalizeFormingCandle(byKey[timeframe].data.forming, timeframe, now);
     }
-    const quote = byKey.quote.data;
-    const quoteAge = quote.quoteTimestamp == null ? Infinity : now - quote.quoteTimestamp;
+    const providerQuote = byKey.quote.data;
+    const lastCandle = candles.M15.at(-1);
+    const quote = providerQuote ?? (lastCandle ? {
+      bid: null,
+      ask: null,
+      price: lastCandle.close,
+      spread: null,
+      quoteTimestamp: lastCandle.timestamp,
+      source: "Last validated M15 close (not a live quote)",
+      marketState: "unknown",
+      stale: true,
+      quoteAgeSeconds: Math.max(0, Math.floor((now - lastCandle.timestamp) / 1000)),
+      lastQuoteAt: null,
+      high: null,
+      low: null,
+    } : null);
+    const quoteAge = quote?.quoteTimestamp == null ? Infinity : now - quote.quoteTimestamp;
     const candleAge = candles.M15.at(-1) ? now - candles.M15.at(-1).timestamp : Infinity;
     const cacheStale = results.some((result) => result.stale);
-    const marketOpen = quote.marketState === "open" && newYorkMarketOpen(now);
-    const fresh = !cacheStale && !quote.stale && marketOpen &&
+    const marketOpen = quote?.marketState === "open" && newYorkMarketOpen(now);
+    const fresh = !cacheStale && !quote?.stale && marketOpen &&
       quoteAge >= 0 && quoteAge <= 5 * 60_000 && candleAge >= 0 && candleAge <= 45 * 60_000;
-    const analysis = analyzeMarket(candles, { now, marketOpen });
-    if (!fresh) {
+    const sources = [...new Set(results.map((result) => result.source).filter(Boolean))];
+    const source = sources.length === 1 ? sources[0] : sources.join(" + ");
+    const analysis = analyzeMarket(candles, {
+      now,
+      marketOpen,
+      spreadPips: Number.isFinite(quote?.spread) ? quote.spread / 0.0001 : null,
+      quote,
+      source,
+    });
+    const duplicates = Object.fromEntries(Object.keys(TIMEFRAMES).map((timeframe) => [
+      timeframe,
+      Number(byKey[timeframe].data.duplicateCount ?? 0),
+    ]));
+    analysis.dataReliability.duplicateCandles = duplicates;
+    if (Object.values(duplicates).some((count) => count > 0)) {
+      analysis.dataReliability.note += ` Duplicate raw bars removed: ${Object.entries(duplicates)
+        .filter(([, count]) => count > 0).map(([timeframe, count]) => `${timeframe} ${count}`).join(", ")}.`;
+      for (const opportunity of analysis.opportunities) {
+        opportunity.score = Math.max(0, opportunity.score - 5);
+        opportunity.confidence = opportunity.score;
+        opportunity.factors.push({ points: -5, label: "Duplicate provider candles were removed; confidence reduced." });
+        if (opportunity.status === "ACTIVE") opportunity.status = "PENDING";
+      }
       analysis.recommendation = "NO TRADE";
-      analysis.reasons = quote.marketState === "closed"
-        ? ["The GBP/USD market is closed. The displayed price is the provider's last indicative quote; no trade is available."]
-        : ["The indicative quote or latest complete candle is stale, or the provider timestamp is unavailable."];
-      analysis.stale = !marketOpen || quote.stale || quoteAge > 5 * 60_000 || candleAge > 45 * 60_000;
+      analysis.entryZone = null;
+      analysis.stopLoss = null;
+      analysis.takeProfit = null;
+      analysis.takeProfits = [];
+      analysis.riskReward = null;
+    }
+    analysis.stale = !fresh;
+    if (!fresh) {
+      for (const opportunity of analysis.opportunities) {
+        if (opportunity.status === "ACTIVE") {
+          opportunity.status = "PENDING";
+          opportunity.reasons.push("The quote/candle feed is not sufficiently fresh for ACTIVE status.");
+          opportunity.requiredConfirmation = "Wait for a fresh provider quote and validated closed candle.";
+        }
+      }
+      analysis.recommendation = "NO TRADE";
+      analysis.entryZone = null;
+      analysis.stopLoss = null;
+      analysis.takeProfit = null;
+      analysis.takeProfits = [];
+      analysis.riskReward = null;
+      analysis.reasons.push(quote?.marketState === "closed"
+        ? "The market is closed; the displayed price is indicative only."
+        : "A quote or validated candle is stale/unavailable; opportunities remain non-actionable.");
+    }
+    if (user) {
+      await sizeOpportunitiesForUser(analysis, env, user.id, await getSettings(user.id, env), quote);
     }
     const retryAfter = results.find((result) => result.retryAfter)?.retryAfter;
     return json({
       symbol: "GBP/USD",
-      source: "BiQuote",
+      source,
       quote,
       candles,
       forming,
-      fetchedAt: new Date(Math.min(...results.map((result) => result.fetchedAt))).toISOString(),
-      quoteTimestamp: quote.quoteTimestamp == null ? null : new Date(quote.quoteTimestamp).toISOString(),
-      freshness: quote.marketState === "closed" ? "CLOSED" : fresh ? "LIVE" : "STALE",
+      fetchedAt: new Date(Math.max(0, ...results.map((result) => result.fetchedAt))).toISOString(),
+      quoteTimestamp: quote?.quoteTimestamp == null ? null : new Date(quote.quoteTimestamp).toISOString(),
+      freshness: quote?.marketState === "closed" ? "CLOSED" : fresh ? "LIVE" : "STALE",
       cacheStale,
-      providerNote: results.find((result) => result.error)?.error ?? null,
+      providerNote: results.map((result) => result.error).filter(Boolean).join(" "),
       retryAfter: retryAfter ?? null,
       history: {
         counts: Object.fromEntries(Object.entries(candles).map(([timeframe, rows]) => [timeframe, rows.length])),
-        required: { M15: 50, H1: 210, H4: 210, D1: 210 },
+        required: HISTORY_MINIMUMS,
       },
-      disclaimer: "Indicative market data by BiQuote; upstream data may be delayed, incomplete or incorrect and may differ from your broker.",
+      providerSources: Object.fromEntries(keys.map((key) => [key, byKey[key].source])),
+      recoveredCandles: Object.fromEntries(Object.keys(TIMEFRAMES).map((timeframe) => [
+        timeframe,
+        Number(byKey[timeframe].recoveredCandles ?? 0),
+      ])),
+      disclaimer: "BiQuote and Yahoo Finance data are indicative and may be delayed, incomplete or incorrect; compare with your broker. Yahoo Finance fallback is unofficial and has no availability guarantee.",
       analysis,
     }, 200, retryAfter ? { "retry-after": String(retryAfter) } : {});
   } catch (cause) {
@@ -1662,6 +2012,107 @@ async function handleReports(request, env, user) {
     "INSERT INTO reports (user_id, trading_day, report_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, trading_day) DO UPDATE SET report_json = excluded.report_json, updated_at = excluded.updated_at"
   ).bind(user.id, today, JSON.stringify(body.report), now, now).run();
   return json({ day: today, report: body.report, updatedAt: now }, 201);
+}
+
+export function reconcileScheduledSetups(analysis, previous, quote, now) {
+  const priorOpportunities = new Map(
+    (previous?.opportunities ?? []).filter((item) => ["ACTIVE", "PENDING"].includes(item.status))
+      .map((item) => [item.direction, item]),
+  );
+  analysis.opportunities = (analysis.opportunities ?? []).map((opportunity) => {
+    const prior = priorOpportunities.get(opportunity.direction);
+    if (!prior) return opportunity;
+    const expired = prior.expiresAt && Date.parse(prior.expiresAt) <= now;
+    const price = quote?.price;
+    const stopped = Number.isFinite(price) && Number.isFinite(prior.stopLoss) &&
+      (prior.direction === "BUY" ? price <= prior.stopLoss : price >= prior.stopLoss);
+    if (!expired && !stopped && opportunity.status !== "INVALIDATED") return opportunity;
+    return {
+      ...prior,
+      status: "INVALIDATED",
+      invalidatedAt: new Date(now).toISOString(),
+      reasons: [
+        ...(prior.reasons ?? []),
+        expired ? "Setup expired at 22:00 SAST." :
+          stopped ? "Price crossed the setup stop-loss invalidation level." :
+            "Current market evidence no longer supports this setup.",
+      ],
+    };
+  });
+  const active = analysis.opportunities.find((opportunity) => opportunity.status === "ACTIVE");
+  analysis.recommendation = active?.direction ?? "NO TRADE";
+  analysis.entryZone = active?.entryZone ?? null;
+  analysis.stopLoss = active?.stopLoss ?? null;
+  analysis.takeProfits = active?.takeProfits ?? [];
+  analysis.takeProfit = active?.takeProfits?.[1] ?? null;
+  analysis.riskReward = active?.riskReward ?? null;
+  return analysis;
+}
+
+export async function scheduledMarketAnalysis(env, now = Date.now()) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Africa/Johannesburg",
+    weekday: "short",
+  }).formatToParts(new Date(now));
+  const weekday = parts.find((part) => part.type === "weekday")?.value;
+  if (!["Mon", "Tue", "Wed", "Thu", "Fri"].includes(weekday) || !newYorkMarketOpen(now)) return;
+  const lockToken = crypto.randomUUID();
+  const lock = await env.DB.prepare(
+    `INSERT INTO market_cache (cache_key, payload_json, fetched_at) VALUES ('scheduled:market-analysis', ?, ?)
+     ON CONFLICT(cache_key) DO UPDATE SET payload_json = excluded.payload_json, fetched_at = excluded.fetched_at
+     WHERE market_cache.fetched_at <= ?`
+  ).bind(lockToken, now + 20 * 60_000, now).run();
+  const lockChanges = Number(lock.meta?.changes ?? lock.changes);
+  if (lockChanges === 0) return;
+  try {
+    const response = await handleMarket(env);
+    if (!response.ok) throw new Error(`Scheduled market refresh returned HTTP ${response.status}.`);
+    const market = await response.json();
+    const accounts = await env.DB.prepare("SELECT id, username FROM users").all();
+    const day = southAfricaDate(new Date(now));
+    for (const candidate of accounts.results) {
+      try {
+        const account = await resolveUserAccess(env, candidate);
+        if (!account?.entitled) continue;
+        const previousRow = await env.DB.prepare(
+          "SELECT report_json FROM reports WHERE user_id = ? AND trading_day = ?"
+        ).bind(account.id, day).first();
+        const previous = previousRow ? JSON.parse(previousRow.report_json) : null;
+        const report = reconcileScheduledSetups(
+          structuredClone(market.analysis),
+          previous,
+          market.quote,
+          now,
+        );
+        const settings = await getSettings(account.id, env);
+        await sizeOpportunitiesForUser(report, env, account.id, settings, market.quote);
+        const savedAt = new Date(now).toISOString();
+        await env.DB.prepare(
+          "INSERT INTO reports (user_id, trading_day, report_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, trading_day) DO UPDATE SET report_json = excluded.report_json, updated_at = excluded.updated_at"
+        ).bind(account.id, day, JSON.stringify({
+          ...report,
+          quote: market.quote,
+          source: market.source,
+          fetchedAt: market.fetchedAt,
+          providerFreshness: market.freshness,
+          providerSources: market.providerSources,
+          scheduled: true,
+          riskSettings: {
+            balanceZar: Number(settings.balanceZar),
+            riskPercent: Number(settings.riskPercent),
+            maxDailyLossPercent: Number(settings.maxDailyLossPercent),
+            maxTradesPerDay: Number(settings.maxTradesPerDay),
+          },
+        }), savedAt, savedAt).run();
+      } catch (cause) {
+        logServerError(`scheduled analysis report user ${candidate.id}`, cause);
+      }
+    }
+  } finally {
+    await env.DB.prepare(
+      "UPDATE market_cache SET fetched_at = 0 WHERE cache_key = 'scheduled:market-analysis' AND payload_json = ?"
+    ).bind(lockToken).run();
+  }
 }
 
 async function handleTrades(request, env, user) {
@@ -2198,7 +2649,7 @@ async function route(request, env) {
   }
   if (path === "/api/market" && request.method === "GET") {
     const user = await requireUser(request, env);
-    return user ? handleMarket(env) : error("Authentication required.", 401);
+    return user ? handleMarket(env, user) : error("Authentication required.", 401);
   }
 
   const user = await requireUser(request, env);
@@ -2220,9 +2671,14 @@ export default {
       return secureHeaders(error("The request could not be completed. Check Worker logs for details.", 500));
     }
   },
-  scheduled(_controller, env, context) {
+  scheduled(controller, env, context) {
     context.waitUntil(expireSubscriptions(env).catch((cause) => {
       logServerError("scheduled subscription expiry", cause);
     }));
+    if (controller.cron === "*/15 * * * *") {
+      context.waitUntil(scheduledMarketAnalysis(env).catch((cause) => {
+        logServerError("scheduled market analysis", cause);
+      }));
+    }
   },
 };

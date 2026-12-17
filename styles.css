@@ -1241,3 +1241,58 @@ td { border-color: var(--line); color: #334155; font-size: 12px; }
   .mobile-nav-link[data-page="journal"] { display: none; }
   .sidebar .mobile-compact-secondary { display: flex; }
 }
+
+.opportunity-panel, .session-panel, .analysis-meta { margin-top: 14px; }
+.opportunity-grid, .session-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.session-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.opportunity-card, .session-card {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fbfcfe;
+  padding: 14px;
+}
+.opportunity-card.buy { border-left: 3px solid var(--green); }
+.opportunity-card.sell { border-left: 3px solid var(--red); }
+.opportunity-heading, .analysis-meta {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.opportunity-heading strong, .session-card > strong { color: var(--text); font-size: 13px; }
+.setup-status {
+  border-radius: 5px;
+  background: #f1f5f9;
+  padding: 4px 7px;
+  color: #536276;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .05em;
+}
+.setup-status.active { background: #effaf5; color: #087653; }
+.setup-status.pending { background: #fff9eb; color: #79550e; }
+.setup-status.invalidated { background: #fff3f3; color: #b4232d; }
+.opportunity-levels, .opportunity-risk, .opportunity-reasons, .opportunity-confirmation,
+.session-card p {
+  color: #536276;
+  font-size: 11px;
+  line-height: 1.65;
+}
+.opportunity-levels { margin-top: 10px; font-weight: 650; }
+.opportunity-risk { color: #334155; font-weight: 650; }
+.opportunity-confirmation { margin-bottom: 0; }
+.analysis-meta { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.analysis-meta > div { display: grid; gap: 7px; }
+.analysis-meta .eyebrow { color: var(--muted); font-size: 9px; }
+.analysis-meta strong { color: #334155; font-size: 12px; line-height: 1.5; }
+.session-card p:last-child { margin-bottom: 0; }
+
+@media (max-width: 760px) {
+  .opportunity-grid, .session-grid { grid-template-columns: 1fr; }
+  .analysis-meta { grid-template-columns: 1fr; }
+}
