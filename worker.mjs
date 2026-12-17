@@ -2063,6 +2063,15 @@ function recommendationSetupKey(opportunity) {
     entryLow.toFixed(5), entryHigh.toFixed(5), stopLoss.toFixed(5)].join("|");
 }
 
+function recommendationMigrationRequired() {
+  return "Recommendation history is unavailable. Apply D1 migration 0006_recommendation_history.sql before using this feature.";
+}
+
+function isMissingRecommendationsTable(cause) {
+  return typeof cause?.message === "string" &&
+    /no such table:\s*recommendations\b/i.test(cause.message);
+}
+
 export function selectLatestRecommendation(rows) {
   if (!Array.isArray(rows) || !rows.length) return null;
   return [...rows].sort((a, b) =>
@@ -2102,11 +2111,18 @@ export async function persistRecommendation(env, userId, analysis, quote, source
   const marketPrice = Number.isFinite(quote?.price) && quote.price > 0 ? quote.price : null;
   const candidates = Array.isArray(analysis?.opportunities) ? analysis.opportunities : [];
   const byDirection = new Map(candidates.map((candidate) => [candidate.direction, candidate]));
-  const existing = await env.DB.prepare(
-    `SELECT id, direction, status, setup_key, stop_loss, valid_until
-     FROM recommendations WHERE user_id = ? AND status IN ('ACTIVE', 'PENDING', 'BLOCKED_BY_RISK')
-     ORDER BY created_at DESC, id DESC LIMIT 100`
-  ).bind(userId).all();
+  let existing;
+  try {
+    existing = await env.DB.prepare(
+      `SELECT id, direction, status, setup_key, stop_loss, valid_until
+       FROM recommendations WHERE user_id = ? AND status IN ('ACTIVE', 'PENDING', 'BLOCKED_BY_RISK')
+       ORDER BY created_at DESC, id DESC LIMIT 100`
+    ).bind(userId).all();
+  } catch (cause) {
+    if (!isMissingRecommendationsTable(cause)) throw cause;
+    logServerError("recommendation persistence", new Error(recommendationMigrationRequired()));
+    return false;
+  }
   const quoteTimestamp = typeof quote?.quoteTimestamp === "number"
     ? quote.quoteTimestamp
     : Date.parse(quote?.quoteTimestamp);
@@ -2222,6 +2238,10 @@ export async function persistRecommendation(env, userId, analysis, quote, source
 
 async function handleRecommendations(request, env, user) {
   if (request.method !== "GET") return error("Method not allowed.", 405);
+  const table = await env.DB.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
+  ).bind("recommendations").first();
+  if (!table) return error(recommendationMigrationRequired(), 503);
   const now = new Date().toISOString();
   await env.DB.prepare(
     `UPDATE recommendations SET status = 'EXPIRED', updated_at = ?, expired_at = COALESCE(expired_at, ?)

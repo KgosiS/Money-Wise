@@ -5,6 +5,7 @@ import worker, {
   parseBiQuote,
   parseYahooChart,
   mergeCandleHistory,
+  persistRecommendation,
   reconcileScheduledSetups,
   scheduledMarketAnalysis,
   selectLatestRecommendation,
@@ -38,8 +39,28 @@ test("latest recommendation selection uses actual creation time and a stable ID 
   assert.equal(selectLatestRecommendation([]), null);
 });
 
+test("market analysis can continue when recommendation migration is missing", async () => {
+  const result = await persistRecommendation({
+    DB: {
+      prepare() {
+        return {
+          bind() {
+            return {
+              async all() {
+                throw new Error("D1_ERROR: no such table: recommendations: SQLITE_ERROR");
+              },
+            };
+          },
+        };
+      },
+    },
+  }, 1, { opportunities: [] }, null, "test");
+  assert.equal(result, false);
+});
+
 test("recommendation API expires elapsed setups before returning the latest record", async () => {
   const token = "recommendation-route-session";
+  let hasRecommendationTable = true;
   const records = [{
     id: 9,
     instrument: "GBP/USD",
@@ -77,6 +98,7 @@ test("recommendation API expires elapsed setups before returning the latest reco
             async first() {
               if (sql.includes("FROM sessions")) return { id: 1, username: "private" };
               if (sql.includes("FROM users WHERE id")) return { role: "admin", status: "active", email: null };
+              if (sql.includes("sqlite_master")) return hasRecommendationTable ? { 1: 1 } : null;
               return null;
             },
             async all() {
@@ -112,6 +134,13 @@ test("recommendation API expires elapsed setups before returning the latest reco
   assert.equal(payload.latest.expiredAt, payload.latest.updatedAt);
   assert.equal(payload.latestValid, null);
   assert.equal(payload.history.length, 1);
+
+  hasRecommendationTable = false;
+  const unavailable = await worker.fetch(new Request("https://pipwise.example/api/recommendations", {
+    headers: { cookie: `pipwise_session=${token}` },
+  }), { DB: database });
+  assert.equal(unavailable.status, 503);
+  assert.match((await unavailable.json()).error, /migration 0006_recommendation_history\.sql/);
 });
 
 test("API responses include security headers", async () => {
