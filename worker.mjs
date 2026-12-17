@@ -1988,6 +1988,7 @@ async function handleMarket(env, user = null) {
     }
     if (user) {
       await sizeOpportunitiesForUser(analysis, env, user.id, await getSettings(user.id, env), quote, now);
+      await persistRecommendation(env, user.id, analysis, quote, source, now);
     }
     const retryAfter = results.find((result) => result.retryAfter)?.retryAfter;
     return json({
@@ -2049,6 +2050,201 @@ async function handleReports(request, env, user) {
     "INSERT INTO reports (user_id, trading_day, report_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, trading_day) DO UPDATE SET report_json = excluded.report_json, updated_at = excluded.updated_at"
   ).bind(user.id, today, JSON.stringify(body.report), now, now).run();
   return json({ day: today, report: body.report, updatedAt: now }, 201);
+}
+
+function recommendationSetupKey(opportunity) {
+  const validUntil = Date.parse(opportunity?.expiresAt);
+  const entryLow = Number(opportunity?.entryZone?.low);
+  const entryHigh = Number(opportunity?.entryZone?.high);
+  const stopLoss = Number(opportunity?.stopLoss);
+  if (!["BUY", "SELL"].includes(opportunity?.direction) ||
+      !Number.isFinite(validUntil) || ![entryLow, entryHigh, stopLoss].every(Number.isFinite)) return null;
+  return [opportunity.direction, new Date(validUntil).toISOString(),
+    entryLow.toFixed(5), entryHigh.toFixed(5), stopLoss.toFixed(5)].join("|");
+}
+
+export function selectLatestRecommendation(rows) {
+  if (!Array.isArray(rows) || !rows.length) return null;
+  return [...rows].sort((a, b) =>
+    Date.parse(b.created_at) - Date.parse(a.created_at) || Number(b.id) - Number(a.id)
+  )[0] ?? null;
+}
+
+function publicRecommendation(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    instrument: row.instrument,
+    direction: row.direction,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    validUntil: row.valid_until,
+    invalidatedAt: row.invalidated_at,
+    expiredAt: row.expired_at,
+    confidence: row.confidence,
+    entryPrice: row.entry_price,
+    entryZone: row.entry_low == null || row.entry_high == null
+      ? null
+      : { low: row.entry_low, high: row.entry_high },
+    stopLoss: row.stop_loss,
+    takeProfits: [row.take_profit_1, row.take_profit_2, row.take_profit_3],
+    riskReward: row.risk_reward,
+    marketPriceAtGeneration: row.market_price_at_generation,
+    latestMarketPrice: row.latest_market_price,
+    snapshot: JSON.parse(row.snapshot_json),
+    actualOutcome: null,
+  };
+}
+
+export async function persistRecommendation(env, userId, analysis, quote, source, now = Date.now()) {
+  const timestamp = new Date(now).toISOString();
+  const marketPrice = Number.isFinite(quote?.price) && quote.price > 0 ? quote.price : null;
+  const candidates = Array.isArray(analysis?.opportunities) ? analysis.opportunities : [];
+  const byDirection = new Map(candidates.map((candidate) => [candidate.direction, candidate]));
+  const existing = await env.DB.prepare(
+    `SELECT id, direction, status, setup_key, stop_loss, valid_until
+     FROM recommendations WHERE user_id = ? AND status IN ('ACTIVE', 'PENDING', 'BLOCKED_BY_RISK')
+     ORDER BY created_at DESC, id DESC LIMIT 100`
+  ).bind(userId).all();
+  const quoteTimestamp = typeof quote?.quoteTimestamp === "number"
+    ? quote.quoteTimestamp
+    : Date.parse(quote?.quoteTimestamp);
+  const quoteIsFresh = Number.isFinite(marketPrice) && quote?.marketState === "open" &&
+    quote?.stale !== true && Number.isFinite(quoteTimestamp) &&
+    now >= quoteTimestamp && now - quoteTimestamp <= 5 * 60_000;
+  for (const prior of existing.results) {
+    const candidate = byDirection.get(prior.direction);
+    const candidateKey = candidate ? recommendationSetupKey(candidate) : null;
+    let status = prior.status;
+    if (Date.parse(prior.valid_until) <= now) status = "EXPIRED";
+    else if (quoteIsFresh && Number.isFinite(prior.stop_loss) &&
+        (prior.direction === "BUY" ? marketPrice <= prior.stop_loss : marketPrice >= prior.stop_loss)) {
+      status = "INVALIDATED";
+    } else if (candidate?.status === "INVALIDATED") status = "INVALIDATED";
+    else if (candidateKey === prior.setup_key &&
+        ["ACTIVE", "PENDING", "BLOCKED_BY_RISK"].includes(candidate?.status)) status = candidate.status;
+    else if (candidate?.status === "PENDING" && prior.status === "ACTIVE") status = "PENDING";
+    if (status !== prior.status || quoteIsFresh || marketPrice != null) {
+      await env.DB.prepare(
+        `UPDATE recommendations SET status = ?, updated_at = ?,
+           latest_market_price = COALESCE(?, latest_market_price),
+           invalidated_at = CASE WHEN ? = 'INVALIDATED' THEN COALESCE(invalidated_at, ?) ELSE invalidated_at END,
+           expired_at = CASE WHEN ? = 'EXPIRED' THEN COALESCE(expired_at, ?) ELSE expired_at END
+         WHERE id = ? AND user_id = ?`
+      ).bind(status, timestamp, marketPrice, status, timestamp, status, timestamp, prior.id, userId).run();
+    }
+  }
+
+  const candidate = candidates
+    .filter((item) => ["ACTIVE", "PENDING", "BLOCKED_BY_RISK"].includes(item.status))
+    .sort((a, b) => (b.rankScore ?? b.score ?? 0) - (a.rankScore ?? a.score ?? 0))[0];
+  if (!candidate) return;
+  const generatedAt = Date.parse(analysis.generatedAt);
+  const validUntil = Date.parse(candidate.expiresAt);
+  const setupKey = recommendationSetupKey(candidate);
+  if (!Number.isFinite(generatedAt) || generatedAt > now ||
+      !Number.isFinite(validUntil) || validUntil <= generatedAt || !setupKey) return;
+
+  const previous = await env.DB.prepare(
+    `SELECT id FROM recommendations
+     WHERE user_id = ? AND setup_key = ? AND status IN ('ACTIVE', 'PENDING', 'BLOCKED_BY_RISK')
+     ORDER BY created_at DESC, id DESC LIMIT 1`
+  ).bind(userId, setupKey).first();
+  const snapshot = {
+    generatedAt: new Date(generatedAt).toISOString(),
+    source,
+    quote: quote ?? null,
+    bias: analysis.bias ?? "Unavailable",
+    biasScore: analysis.biasScore ?? null,
+    biasCoveragePercent: analysis.biasCoveragePercent ?? 0,
+    biasExplanation: analysis.biasExplanation ?? "Unavailable",
+    trends: analysis.trends ?? {},
+    structure: analysis.structure ?? {},
+    multiTimeframe: analysis.multiTimeframe ?? {},
+    indicators: analysis.indicators ?? {},
+    levels: analysis.levels ?? {},
+    dataReliability: analysis.dataReliability ?? {},
+    analysisReasons: analysis.reasons ?? [],
+    selectedOpportunity: {
+      direction: candidate.direction,
+      status: candidate.status,
+      score: candidate.score ?? 0,
+      rankScore: candidate.rankScore ?? candidate.score ?? 0,
+      confidence: candidate.confidence ?? null,
+      factors: candidate.factors ?? [],
+      reasons: candidate.reasons ?? [],
+      requiredConfirmation: candidate.requiredConfirmation ?? "Unavailable",
+      invalidation: candidate.invalidation ?? "Unavailable",
+      expiresAt: candidate.expiresAt,
+      entryZone: candidate.entryZone,
+      stopLoss: candidate.stopLoss,
+      takeProfits: candidate.takeProfits ?? [],
+      riskReward: candidate.riskReward ?? null,
+    },
+    otherCandidates: candidates.filter((item) => item.direction !== candidate.direction).map((item) => ({
+      direction: item.direction,
+      status: item.status,
+      score: item.score ?? 0,
+      rankScore: item.rankScore ?? item.score ?? 0,
+      reasons: item.reasons ?? [],
+    })),
+  };
+  const entryPrice = (candidate.entryZone.low + candidate.entryZone.high) / 2;
+  const generationPrice = marketPrice ?? (Number.isFinite(analysis.price) ? analysis.price : null);
+  const confidence = Number.isFinite(candidate.confidence)
+    ? Math.max(0, Math.min(100, Math.round(candidate.confidence)))
+    : Math.max(0, Math.min(100, Math.round(candidate.score ?? 0)));
+  if (previous) {
+    await env.DB.prepare(
+      `UPDATE recommendations SET status = ?, updated_at = ?,
+         latest_market_price = COALESCE(?, latest_market_price)
+       WHERE id = ? AND user_id = ?`
+    ).bind(candidate.status, timestamp, marketPrice, previous.id, userId).run();
+    return;
+  }
+  await env.DB.prepare(
+    `INSERT INTO recommendations (
+       user_id, instrument, direction, status, setup_key, created_at, updated_at, valid_until,
+       confidence, entry_price, entry_low, entry_high, stop_loss,
+       take_profit_1, take_profit_2, take_profit_3, risk_reward,
+       market_price_at_generation, latest_market_price, snapshot_json
+     ) VALUES (?, 'GBP/USD', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    userId, candidate.direction, candidate.status, setupKey,
+    new Date(generatedAt).toISOString(), timestamp, new Date(validUntil).toISOString(),
+    confidence, entryPrice, candidate.entryZone.low, candidate.entryZone.high,
+    candidate.stopLoss, candidate.takeProfits?.[0] ?? null, candidate.takeProfits?.[1] ?? null,
+    candidate.takeProfits?.[2] ?? null, candidate.riskReward ?? null,
+    generationPrice, marketPrice, JSON.stringify(snapshot),
+  ).run();
+}
+
+async function handleRecommendations(request, env, user) {
+  if (request.method !== "GET") return error("Method not allowed.", 405);
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    `UPDATE recommendations SET status = 'EXPIRED', updated_at = ?, expired_at = COALESCE(expired_at, ?)
+     WHERE user_id = ? AND status IN ('ACTIVE', 'PENDING', 'BLOCKED_BY_RISK') AND valid_until <= ?`
+  ).bind(now, now, user.id, now).run();
+  const rows = await env.DB.prepare(
+    `SELECT id, instrument, direction, status, created_at, updated_at, valid_until,
+       invalidated_at, expired_at, confidence, entry_price, entry_low, entry_high,
+       stop_loss, take_profit_1, take_profit_2, take_profit_3, risk_reward,
+       market_price_at_generation, latest_market_price, snapshot_json
+     FROM recommendations WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 100`
+  ).bind(user.id).all();
+  const latestRow = selectLatestRecommendation(rows.results);
+  const history = rows.results.map(publicRecommendation);
+  const latestValid = history.find((item) =>
+    ["ACTIVE", "PENDING", "BLOCKED_BY_RISK"].includes(item.status) &&
+    Date.parse(item.validUntil) > Date.parse(now)
+  ) ?? null;
+  return json({
+    latest: latestRow ? publicRecommendation(latestRow) : null,
+    latestValid: latestValid?.id === latestRow?.id ? null : latestValid,
+    history,
+  });
 }
 
 export function reconcileScheduledSetups(analysis, previous, quote, now) {
@@ -2137,6 +2333,7 @@ export async function scheduledMarketAnalysis(env, now = Date.now()) {
         );
         const settings = await getSettings(account.id, env);
         await sizeOpportunitiesForUser(report, env, account.id, settings, market.quote, now);
+        await persistRecommendation(env, account.id, report, market.quote, market.source, now);
         const savedAt = new Date(now).toISOString();
         await env.DB.prepare(
           "INSERT INTO reports (user_id, trading_day, report_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, trading_day) DO UPDATE SET report_json = excluded.report_json, updated_at = excluded.updated_at"
@@ -2708,6 +2905,7 @@ async function route(request, env) {
   if (path.startsWith("/api/admin/")) return adminRoute(request, env, user);
   if (path === "/api/settings") return handleSettings(request, env, user);
   if (path === "/api/reports") return handleReports(request, env, user);
+  if (path === "/api/recommendations") return handleRecommendations(request, env, user);
   if (path === "/api/trades") return handleTrades(request, env, user);
   if (path === "/api/news") return handleNews(request, env, user);
   return error("Not found.", 404);

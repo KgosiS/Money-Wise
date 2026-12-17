@@ -5,6 +5,7 @@ import {
   atr,
   calculatePositionRisk,
   ema,
+  formatSastTimestamp,
   normalizeCandles,
   rsi,
 } from "../analysis.mjs";
@@ -22,6 +23,14 @@ test("EMA, RSI and ATR calculate indicators from actual OHLC inputs", () => {
   assert.ok(ema(closes, 50).at(-1) < closes.at(-1));
   assert.equal(rsi(closes).at(-1), 100);
   assert.ok(atr(candles).at(-1) > 0);
+});
+
+test("recommendation timestamps convert UTC to exact SAST display time", () => {
+  assert.equal(
+    formatSastTimestamp("2026-12-17T19:45:32.000Z"),
+    "17 December 2026, 21:45:32 SAST",
+  );
+  assert.equal(formatSastTimestamp("not-a-timestamp"), "—");
 });
 
 test("normalization discards malformed and still-open candles", () => {

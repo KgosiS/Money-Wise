@@ -1,4 +1,4 @@
-import { calculatePositionRisk, southAfricaDate } from "./analysis.mjs";
+import { calculatePositionRisk, formatSastTimestamp, southAfricaDate } from "./analysis.mjs";
 import {
   readCookiePreferences,
   writeCookiePreferences,
@@ -34,6 +34,7 @@ const state = {
   market: null,
   analysis: null,
   reports: [],
+  recommendations: { latest: null, latestValid: null, history: [] },
   trades: [],
   news: [],
   timeframe: "M15",
@@ -529,8 +530,15 @@ async function refreshAll({ includeMarket = true } = {}) {
   if (reports.status === "fulfilled") state.reports = reports.value;
   if (trades.status === "fulfilled") state.trades = trades.value;
   if (news.status === "fulfilled") state.news = news.value;
+  try {
+    state.recommendations = await api("/recommendations");
+  } catch (cause) {
+    showToast(`Recommendation history could not be loaded: ${cause.message}`);
+  }
   renderSettings();
   renderReports();
+  renderLatestRecommendation();
+  renderRecommendationHistory();
   renderTrades();
   updateNewsViews();
   if (state.analysis) renderAnalysis(state.analysis);
@@ -858,7 +866,199 @@ function renderMarket() {
   renderSessionAnalysis(analysis.sessions ?? []);
   renderLevels(analysis.levels.resistances ?? analysis.levels.resistance ?? [], analysis.levels.supports ?? analysis.levels.support ?? []);
   renderIndicators(analysis.indicators);
+  renderLatestRecommendation();
   drawCharts();
+}
+
+function renderLatestRecommendation() {
+  const record = state.recommendations?.latest;
+  const empty = $("#recommendation-empty");
+  const content = $("#recommendation-content");
+  const direction = $("#recommendation-direction");
+  const status = $("#recommendation-status");
+  if (!record) {
+    empty.classList.remove("hidden");
+    content.classList.add("hidden");
+    direction.textContent = "—";
+    status.textContent = "No history";
+    status.className = "setup-status pending";
+    $(".latest-recommendation").removeAttribute("data-direction");
+    return;
+  }
+
+  empty.classList.add("hidden");
+  content.classList.remove("hidden");
+  $(".latest-recommendation").dataset.direction = record.direction;
+  direction.textContent = record.direction;
+  const statusLabel = record.status === "BLOCKED_BY_RISK" ? "BLOCKED BY RISK" : record.status;
+  status.textContent = statusLabel;
+  status.className = `setup-status ${String(record.status).toLowerCase()}`;
+  setText("#recommendation-created-at", formatSastTimestamp(record.createdAt));
+  setText("#recommendation-updated-at", formatSastTimestamp(record.updatedAt));
+  setText("#recommendation-valid-until", formatSastTimestamp(record.validUntil));
+  setText("#recommendation-confidence", record.confidence != null && Number.isFinite(Number(record.confidence))
+    ? `${Math.round(Number(record.confidence))}/100`
+    : "Unavailable");
+  const zone = record.entryZone;
+  const entry = zone && Number.isFinite(Number(zone.low)) && Number.isFinite(Number(zone.high))
+    ? `${formatPrice(zone.low)} – ${formatPrice(zone.high)}`
+    : formatPrice(record.entryPrice);
+  setText("#recommendation-entry", entry);
+  setText("#recommendation-stop", formatPrice(record.stopLoss));
+  setText("#recommendation-tp1", formatPrice(record.takeProfits?.[0]));
+  setText("#recommendation-tp2", formatPrice(record.takeProfits?.[1]));
+  setText("#recommendation-tp3", formatPrice(record.takeProfits?.[2]));
+  setText("#recommendation-rr", record.riskReward != null && Number.isFinite(Number(record.riskReward))
+    ? `${Number(record.riskReward).toFixed(2)}:1`
+    : "Unavailable");
+  setText("#recommendation-price-generated", formatPrice(record.marketPriceAtGeneration));
+  setText("#recommendation-price-latest",
+    formatPrice(state.market.quote?.price ?? record.latestMarketPrice));
+
+  const snapshot = record.snapshot ?? {};
+  const selected = snapshot.selectedOpportunity ?? {};
+  const reasons = (selected.reasons ?? []).filter((reason) => typeof reason === "string");
+  const mainReason = reasons[0] ?? selected.factors?.find((factor) => factor?.label)?.label ??
+    "The saved analysis did not include a concise reason.";
+  setText("#recommendation-why", `${record.direction} was recommended: ${mainReason}`);
+  const trends = snapshot.trends ?? {};
+  const alignment = ["D1", "H4", "H1", "M15"]
+    .map((timeframe) => `${timeframe} ${trends[timeframe] ?? "unavailable"}`)
+    .join(" · ");
+  setText("#recommendation-alignment", alignment);
+  const confirmation = selected.requiredConfirmation ?? "Not recorded";
+  const confirmationFactor = selected.factors?.find((factor) =>
+    typeof factor?.label === "string" && /confirmation|breakout|retest|candlestick|sweep/i.test(factor.label)
+  )?.label;
+  setText("#recommendation-confirmation", confirmationFactor
+    ? `${confirmationFactor} ${confirmation}`
+    : confirmation);
+  setText("#recommendation-invalidation", selected.invalidation ?? "Not recorded");
+  const competing = (snapshot.otherCandidates ?? []).find((candidate) =>
+    candidate.direction !== record.direction
+  );
+  setText("#recommendation-ranking", competing
+    ? `Ranked above ${competing.direction}: selected confluence score ${selected.score ?? "unavailable"}/100; ${competing.direction} score ${competing.score ?? "unavailable"}/100.`
+    : `Selected confluence score: ${selected.score ?? "unavailable"}/100. No competing eligible candidate was recorded.`);
+
+  const alternativeContainer = $("#recommendation-alternative");
+  const alternative = state.recommendations?.latestValid;
+  if (alternative && alternative.id !== record.id) {
+    alternativeContainer.classList.remove("hidden");
+    alternativeContainer.textContent =
+      `Most recent currently valid alternative: ${alternative.direction} · ${alternative.status === "BLOCKED_BY_RISK" ? "BLOCKED BY RISK" : alternative.status} · Entry ${alternative.entryZone ? `${formatPrice(alternative.entryZone.low)}–${formatPrice(alternative.entryZone.high)}` : formatPrice(alternative.entryPrice)} · generated ${formatSastTimestamp(alternative.createdAt)}.`;
+  } else {
+    alternativeContainer.classList.add("hidden");
+    alternativeContainer.textContent = "";
+  }
+
+  const detail = $("#recommendation-full-analysis");
+  detail.replaceChildren();
+  const reasonsList = document.createElement("ul");
+  const analysisReasons = [...(snapshot.analysisReasons ?? []), ...reasons];
+  if (analysisReasons.length) {
+    for (const reason of analysisReasons) {
+      const item = document.createElement("li");
+      item.textContent = reason;
+      reasonsList.append(item);
+    }
+  } else {
+    const item = document.createElement("li");
+    item.textContent = "No detailed reasoning was preserved in the snapshot.";
+    reasonsList.append(item);
+  }
+  const reasoningHeading = document.createElement("h3");
+  reasoningHeading.textContent = "Analysis reasoning";
+  const factorsHeading = document.createElement("h3");
+  factorsHeading.textContent = "Scoring factors";
+  const factorsList = document.createElement("ul");
+  for (const factor of selected.factors ?? []) {
+    const item = document.createElement("li");
+    item.textContent = Number.isFinite(Number(factor.points))
+      ? `${factor.points > 0 ? "+" : ""}${factor.points} points · ${factor.label}`
+      : factor.label ?? "Unspecified factor";
+    factorsList.append(item);
+  }
+  const snapshotHeading = document.createElement("h3");
+  snapshotHeading.textContent = "Preserved source and technical snapshot";
+  const snapshotText = document.createElement("pre");
+  snapshotText.textContent = JSON.stringify(snapshot, null, 2);
+  detail.append(reasoningHeading, reasonsList, factorsHeading, factorsList, snapshotHeading, snapshotText);
+}
+
+function renderRecommendationHistory() {
+  const container = $("#recommendation-history");
+  container.replaceChildren();
+  const history = state.recommendations?.history ?? [];
+  if (!history.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty-inline";
+    empty.textContent = "No recommendations have been recorded.";
+    container.append(empty);
+    return;
+  }
+  for (const record of history) {
+    const card = document.createElement("article");
+    card.className = "recommendation-history-card";
+    const generated = document.createElement("div");
+    const generatedLabel = document.createElement("span");
+    generatedLabel.textContent = "Generated · SAST";
+    const generatedValue = document.createElement("strong");
+    generatedValue.textContent = formatSastTimestamp(record.createdAt);
+    generated.append(generatedLabel, generatedValue);
+
+    const side = document.createElement("div");
+    const sideLabel = document.createElement("span");
+    sideLabel.textContent = "Direction";
+    const sideValue = document.createElement("strong");
+    sideValue.textContent = record.direction ?? "Unavailable";
+    side.append(sideLabel, sideValue);
+
+    const prices = document.createElement("div");
+    const pricesLabel = document.createElement("span");
+    pricesLabel.textContent = "Entry · Stop-loss";
+    const pricesValue = document.createElement("strong");
+    const entryValue = record.entryZone
+      ? `${formatPrice(record.entryZone.low)}–${formatPrice(record.entryZone.high)}`
+      : formatPrice(record.entryPrice);
+    pricesValue.textContent = `${entryValue} · ${formatPrice(record.stopLoss)}`;
+    prices.append(pricesLabel, pricesValue);
+
+    const targets = document.createElement("div");
+    const targetsLabel = document.createElement("span");
+    targetsLabel.textContent = "Take-profit 1 / 2 / 3";
+    const targetsValue = document.createElement("strong");
+    targetsValue.textContent = (record.takeProfits ?? []).map(formatPrice).join(" / ");
+    targets.append(targetsLabel, targetsValue);
+
+    const confidence = document.createElement("div");
+    const confidenceLabel = document.createElement("span");
+    confidenceLabel.textContent = "Original confidence";
+    const confidenceValue = document.createElement("strong");
+    confidenceValue.textContent = record.confidence != null && Number.isFinite(Number(record.confidence))
+      ? `${Math.round(Number(record.confidence))}/100`
+      : "Unavailable";
+    confidence.append(confidenceLabel, confidenceValue);
+
+    const finalStatus = document.createElement("div");
+    const finalStatusLabel = document.createElement("span");
+    finalStatusLabel.textContent = "Final status";
+    const finalStatusValue = document.createElement("strong");
+    finalStatusValue.className = `setup-status ${String(record.status).toLowerCase()} recommendation-history-status`;
+    finalStatusValue.textContent = record.status === "BLOCKED_BY_RISK"
+      ? "BLOCKED BY RISK"
+      : record.status ?? "Unavailable";
+    finalStatus.append(finalStatusLabel, finalStatusValue);
+
+    const outcome = document.createElement("div");
+    const outcomeLabel = document.createElement("span");
+    outcomeLabel.textContent = "Verifiable outcome";
+    const outcomeValue = document.createElement("strong");
+    outcomeValue.textContent = record.actualOutcome ?? "Unavailable — no broker execution data";
+    outcome.append(outcomeLabel, outcomeValue);
+    card.append(generated, side, prices, targets, confidence, finalStatus, outcome);
+    container.append(card);
+  }
 }
 
 function updateRecommendation(analysis) {

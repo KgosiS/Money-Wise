@@ -330,6 +330,44 @@
               <button class="text-button" type="button" data-page="analysis">Open today's analysis <span>→</span></button>
             </div>
           </div>
+          <section class="panel latest-recommendation" aria-labelledby="latest-recommendation-title">
+            <div class="latest-recommendation-heading">
+              <div><p class="eyebrow">MOST RECENT TRADE RECOMMENDATION</p><h2 id="latest-recommendation-title">GBP/USD</h2></div>
+              <div class="latest-recommendation-direction"><strong id="recommendation-direction">—</strong><span id="recommendation-status" class="setup-status pending">No history</span></div>
+            </div>
+            <div id="recommendation-empty" class="empty-inline">No generated recommendation is recorded yet. A recommendation appears only when validated evidence produces a candidate.</div>
+            <div id="recommendation-content" class="hidden">
+              <div class="recommendation-timestamps">
+                <div><span>Generated · SAST</span><strong id="recommendation-created-at">—</strong></div>
+                <div><span>Last checked · SAST</span><strong id="recommendation-updated-at">—</strong></div>
+                <div><span>Expires · SAST</span><strong id="recommendation-valid-until">—</strong></div>
+                <div><span>Signal confidence</span><strong id="recommendation-confidence">—</strong></div>
+              </div>
+              <div class="recommendation-level-grid">
+                <div><span>Entry zone / price</span><strong id="recommendation-entry">—</strong></div>
+                <div><span>Stop-loss</span><strong id="recommendation-stop">—</strong></div>
+                <div><span>Take-profit 1</span><strong id="recommendation-tp1">—</strong></div>
+                <div><span>Take-profit 2</span><strong id="recommendation-tp2">—</strong></div>
+                <div><span>Take-profit 3</span><strong id="recommendation-tp3">—</strong></div>
+                <div><span>Risk-to-reward (TP2)</span><strong id="recommendation-rr">—</strong></div>
+                <div><span>Market price at generation</span><strong id="recommendation-price-generated">—</strong></div>
+                <div><span>Latest available market price</span><strong id="recommendation-price-latest">—</strong></div>
+              </div>
+              <div class="recommendation-explanation">
+                <p id="recommendation-why">—</p>
+                <p><strong>Timeframe alignment:</strong> <span id="recommendation-alignment">—</span></p>
+                <p><strong>Main confirmation:</strong> <span id="recommendation-confirmation">—</span></p>
+                <p><strong>Main invalidation:</strong> <span id="recommendation-invalidation">—</span></p>
+                <p id="recommendation-ranking">—</p>
+              </div>
+              <div id="recommendation-alternative" class="recommendation-alternative hidden"></div>
+              <details class="recommendation-details">
+                <summary>Full analysis and source snapshot</summary>
+                <div id="recommendation-full-analysis" class="recommendation-full-analysis"></div>
+              </details>
+              <p class="recommendation-outcome-note">PIPWISE does not execute broker orders. Actual trade outcomes are not verifiable here and are not inferred from the separate manual journal.</p>
+            </div>
+          </section>
           <section class="panel opportunity-panel">
             <div class="section-heading"><div><p class="eyebrow">RANKED SETUPS</p><h2>Best BUY and SELL ideas</h2></div><span class="subtle-tag" id="analysis-reliability">Awaiting validation</span></div>
             <div id="dashboard-opportunities" class="opportunity-grid"><p class="empty-inline">Waiting for validated market evidence.</p></div>
@@ -432,6 +470,10 @@
 
         <section class="page" id="page-history" aria-labelledby="history-title">
           <div class="page-heading"><div><p class="eyebrow">DAILY RECORD</p><h1 id="history-title">Report history</h1><p class="subheading">Each report is tied to its South African trading date. Older recommendations are never carried forward.</p></div></div>
+          <section class="panel recommendation-history-panel">
+            <div class="section-heading"><div><p class="eyebrow">SIGNAL RECORD · SEPARATE FROM JOURNAL</p><h2>Recommendation history</h2></div></div>
+            <div id="recommendation-history" class="recommendation-history"><p class="empty-inline">No recommendations have been recorded.</p></div>
+          </section>
           <div class="notice notice-info">Past reports describe past conditions and are not current trade recommendations.</div>
           <div id="history-list" class="history-list"><div class="panel empty-state">No saved reports yet. Reports are saved automatically when fresh market analysis is available.</div></div>
         </section>

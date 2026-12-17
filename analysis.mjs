@@ -798,3 +798,20 @@ export function southAfricaDate(date = new Date()) {
     day: "2-digit",
   }).format(date);
 }
+
+export function formatSastTimestamp(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "—";
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Johannesburg",
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const fields = Object.fromEntries(parts.map(({ type, value: part }) => [type, part]));
+  return `${fields.day} ${fields.month} ${fields.year}, ${fields.hour}:${fields.minute}:${fields.second} SAST`;
+}

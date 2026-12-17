@@ -7,6 +7,7 @@ import worker, {
   mergeCandleHistory,
   reconcileScheduledSetups,
   scheduledMarketAnalysis,
+  selectLatestRecommendation,
   sizeOpportunitiesForUser,
 } from "../worker.mjs";
 
@@ -19,12 +20,98 @@ const env = {
 };
 
 test("private API data routes reject requests without a session", async () => {
-  for (const path of ["/api/auth/me", "/api/market", "/api/market/candles", "/api/settings", "/api/reports", "/api/trades", "/api/news"]) {
+  for (const path of ["/api/auth/me", "/api/market", "/api/market/candles", "/api/settings", "/api/reports", "/api/trades", "/api/news", "/api/recommendations"]) {
     const response = await worker.fetch(new Request(`https://pipwise.example${path}`), env);
     assert.equal(response.status, 401, path);
     assert.equal((await response.json()).error, "Authentication required.", path);
     assert.equal(response.headers.get("cache-control"), "no-store", path);
   }
+});
+
+test("latest recommendation selection uses actual creation time and a stable ID tie-breaker", () => {
+  const rows = [
+    { id: 8, created_at: "2026-12-17T10:00:00.000Z" },
+    { id: 3, created_at: "2026-12-17T15:00:00.000Z" },
+    { id: 4, created_at: "2026-12-17T15:00:00.000Z" },
+  ];
+  assert.equal(selectLatestRecommendation(rows).id, 4);
+  assert.equal(selectLatestRecommendation([]), null);
+});
+
+test("recommendation API expires elapsed setups before returning the latest record", async () => {
+  const token = "recommendation-route-session";
+  const records = [{
+    id: 9,
+    instrument: "GBP/USD",
+    direction: "SELL",
+    status: "ACTIVE",
+    created_at: "2026-12-17T18:00:00.000Z",
+    updated_at: "2026-12-17T18:00:00.000Z",
+    valid_until: "2000-01-01T00:00:00.000Z",
+    invalidated_at: null,
+    expired_at: null,
+    confidence: 72,
+    entry_price: 1.25,
+    entry_low: 1.249,
+    entry_high: 1.251,
+    stop_loss: 1.26,
+    take_profit_1: 1.24,
+    take_profit_2: 1.23,
+    take_profit_3: 1.22,
+    risk_reward: 2,
+    market_price_at_generation: 1.25,
+    latest_market_price: 1.24,
+    snapshot_json: JSON.stringify({ selectedOpportunity: { direction: "SELL" } }),
+  }];
+  const database = {
+    prepare(sql) {
+      return {
+        async all() {
+          if (sql.includes("pragma_table_info('users')")) {
+            return { results: ["id", "username", "email", "role", "status"].map((name) => ({ name })) };
+          }
+          return { results: [] };
+        },
+        bind(...params) {
+          return {
+            async first() {
+              if (sql.includes("FROM sessions")) return { id: 1, username: "private" };
+              if (sql.includes("FROM users WHERE id")) return { role: "admin", status: "active", email: null };
+              return null;
+            },
+            async all() {
+              if (sql.includes("pragma_table_info('users')")) {
+                return { results: ["id", "username", "email", "role", "status"].map((name) => ({ name })) };
+              }
+              if (sql.includes("FROM recommendations")) return { results: [...records] };
+              return { results: [] };
+            },
+            async run() {
+              if (sql.includes("UPDATE recommendations")) {
+                for (const record of records) {
+                  if (record.status === "ACTIVE" && Date.parse(record.valid_until) <= Date.parse(params[3])) {
+                    record.status = "EXPIRED";
+                    record.updated_at = params[0];
+                    record.expired_at = record.expired_at ?? params[1];
+                  }
+                }
+              }
+              return { success: true };
+            },
+          };
+        },
+      };
+    },
+  };
+  const response = await worker.fetch(new Request("https://pipwise.example/api/recommendations", {
+    headers: { cookie: `pipwise_session=${token}` },
+  }), { DB: database });
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.latest.status, "EXPIRED");
+  assert.equal(payload.latest.expiredAt, payload.latest.updatedAt);
+  assert.equal(payload.latestValid, null);
+  assert.equal(payload.history.length, 1);
 });
 
 test("API responses include security headers", async () => {

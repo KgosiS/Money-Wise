@@ -476,3 +476,38 @@ test("unverified-email migration drops only the unique contact-email index", asy
     db.close();
   }
 });
+
+test("recommendation history migration preserves users, reports and manual trades", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(await readFile(new URL("../schema.sql", import.meta.url), "utf8"));
+    db.prepare(
+      "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES ('kgosi_fx', 'existing-hash', 'existing-salt', '2026-01-01')"
+    ).run();
+    for (const migration of [
+      "0001_paid_platform.sql",
+      "0002_paystack_billing.sql",
+      "0003_subscription_lifecycle.sql",
+      "0004_customer_first_checkout.sql",
+      "0005_unverified_email_contact.sql",
+    ]) {
+      db.exec(await readFile(new URL(`../migrations/${migration}`, import.meta.url), "utf8"));
+    }
+    db.prepare(
+      "INSERT INTO reports (user_id, trading_day, report_json, created_at, updated_at) VALUES (1, '2026-12-17', '{\"recommendation\":\"NO TRADE\"}', '2026-12-17T00:00:00Z', '2026-12-17T00:00:00Z')"
+    ).run();
+    db.prepare(
+      "INSERT INTO trades (id, user_id, trading_day, side, entry, stop_loss, take_profit, units, entry_time, status, created_at, updated_at) VALUES ('manual-trade', 1, '2026-12-17', 'BUY', 1.25, 1.24, 1.27, 1000, '2026-12-17T00:00:00Z', 'OPEN', '2026-12-17T00:00:00Z', '2026-12-17T00:00:00Z')"
+    ).run();
+
+    db.exec(await readFile(new URL("../migrations/0006_recommendation_history.sql", import.meta.url), "utf8"));
+
+    assert.equal(db.prepare("SELECT username FROM users WHERE id = 1").get().username, "kgosi_fx");
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM reports WHERE user_id = 1").get().count, 1);
+    assert.equal(db.prepare("SELECT id FROM trades WHERE user_id = 1").get().id, "manual-trade");
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM recommendations WHERE user_id = 1").get().count, 0);
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    db.close();
+  }
+});
