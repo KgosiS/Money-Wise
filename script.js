@@ -34,7 +34,7 @@ const state = {
   market: null,
   analysis: null,
   reports: [],
-  recommendations: { latest: null, latestValid: null, history: [] },
+  recommendations: null,
   trades: [],
   news: [],
   timeframe: "M15",
@@ -533,6 +533,7 @@ async function refreshAll({ includeMarket = true } = {}) {
   try {
     state.recommendations = await api("/recommendations");
   } catch (cause) {
+    state.recommendations = null;
     showToast(`Recommendation history could not be loaded: ${cause.message}`);
   }
   renderSettings();
@@ -879,9 +880,9 @@ function renderLatestRecommendation() {
   if (!record) {
     empty.classList.remove("hidden");
     content.classList.add("hidden");
-    direction.textContent = "—";
-    status.textContent = "No history";
-    status.className = "setup-status pending";
+    empty.textContent = state.recommendations
+      ? "No safe trade idea right now."
+      : "Recommendation history is temporarily unavailable. No idea is being assumed.";
     $(".latest-recommendation").removeAttribute("data-direction");
     return;
   }
@@ -889,10 +890,39 @@ function renderLatestRecommendation() {
   empty.classList.add("hidden");
   content.classList.remove("hidden");
   $(".latest-recommendation").dataset.direction = record.direction;
-  direction.textContent = record.direction;
-  const statusLabel = record.status === "BLOCKED_BY_RISK" ? "BLOCKED BY RISK" : record.status;
-  status.textContent = statusLabel;
-  status.className = `setup-status ${String(record.status).toLowerCase()}`;
+  direction.textContent = `${record.direction} GBP/USD`;
+  const statusLabels = {
+    ACTIVE: "Ready · conditions confirmed",
+    PENDING: "Waiting for the right entry",
+    INVALIDATED: "This idea is no longer valid",
+    EXPIRED: "This idea has expired",
+    BLOCKED_BY_RISK: "Blocked by your risk limits",
+  };
+  const statusActions = {
+    ACTIVE: "Entry conditions are confirmed. If you choose to act, check your broker's latest price and costs first. No order has been placed.",
+    PENDING: "Wait for the right entry confirmation. Do not enter early. No order has been placed.",
+    INVALIDATED: "Do not enter this idea; its conditions failed. No trade has been placed.",
+    EXPIRED: "Do not enter this idea; its validity period has ended. No trade has been placed.",
+    BLOCKED_BY_RISK: "Do not enter this setup. It does not fit your current account risk limits.",
+  };
+  const statusClass = String(record.status ?? "").toLowerCase();
+  status.textContent = statusLabels[record.status] ?? "Status unavailable";
+  status.className = `recommendation-status ${statusClass}`;
+  setText("#recommendation-sentence", record.direction === "BUY"
+    ? "A possible opportunity if GBP/USD moves higher and your entry conditions are met."
+    : "A possible opportunity if GBP/USD moves lower and your entry conditions are met.");
+  setText("#recommendation-action", statusActions[record.status] ??
+    "Check the full analysis before making any decision. No trade has been placed.");
+  const currentSafety = $("#recommendation-current-safety");
+  if (["INVALIDATED", "EXPIRED", "BLOCKED_BY_RISK"].includes(record.status)) {
+    currentSafety.textContent = record.status === "BLOCKED_BY_RISK"
+      ? "No safe trade idea right now — this suggestion does not fit your risk limits."
+      : `No safe trade idea right now — the latest suggestion ${record.status === "EXPIRED" ? "has expired" : "is no longer valid"}.`;
+    currentSafety.classList.remove("hidden");
+  } else {
+    currentSafety.textContent = "";
+    currentSafety.classList.add("hidden");
+  }
   setText("#recommendation-created-at", formatSastTimestamp(record.createdAt));
   setText("#recommendation-updated-at", formatSastTimestamp(record.updatedAt));
   setText("#recommendation-valid-until", formatSastTimestamp(record.validUntil));
@@ -918,9 +948,9 @@ function renderLatestRecommendation() {
   const snapshot = record.snapshot ?? {};
   const selected = snapshot.selectedOpportunity ?? {};
   const reasons = (selected.reasons ?? []).filter((reason) => typeof reason === "string");
-  const mainReason = reasons[0] ?? selected.factors?.find((factor) => factor?.label)?.label ??
-    "The saved analysis did not include a concise reason.";
-  setText("#recommendation-why", `${record.direction} was recommended: ${mainReason}`);
+  const directionText = record.direction === "BUY" ? "higher" : "lower";
+  setText("#recommendation-why",
+    `The latest analysis found market conditions that may support GBP/USD moving ${directionText}.`);
   const trends = snapshot.trends ?? {};
   const alignment = ["D1", "H4", "H1", "M15"]
     .map((timeframe) => `${timeframe} ${trends[timeframe] ?? "unavailable"}`)
@@ -993,7 +1023,9 @@ function renderRecommendationHistory() {
   if (!history.length) {
     const empty = document.createElement("p");
     empty.className = "empty-inline";
-    empty.textContent = "No recommendations have been recorded.";
+    empty.textContent = state.recommendations
+      ? "No recommendations have been recorded."
+      : "Recommendation history is temporarily unavailable.";
     container.append(empty);
     return;
   }
