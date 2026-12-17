@@ -35,6 +35,16 @@ test("normalization discards malformed and still-open candles", () => {
   assert.equal(normalized[0].timestamp, Date.parse("2026-12-09T11:45:00Z"));
 });
 
+test("normalization accepts epoch seconds and rejects misaligned timestamps", () => {
+  const now = Date.parse("2026-12-09T12:14:59Z");
+  const normalized = normalizeCandles([
+    { timestamp: Date.parse("2026-12-09T11:45:00Z") / 1000, open: 1.25, high: 1.26, low: 1.24, close: 1.255 },
+    { timestamp: "1796816401", open: 1.25, high: 1.26, low: 1.24, close: 1.255 },
+  ], "M15", now);
+  assert.equal(normalized.length, 1);
+  assert.equal(normalized[0].timestamp, Date.parse("2026-12-09T11:45:00Z"));
+});
+
 test("BiQuote openTime candles retain only validated closed bars", () => {
   const now = Date.parse("2026-12-09T12:14:59Z");
   const normalized = normalizeCandles([
@@ -50,6 +60,8 @@ test("incomplete timeframe data still produces a transparent partial briefing", 
   const report = analyzeMarket({ D1: [], H4: [], H1: [], M15: [] });
   assert.equal(report.recommendation, "NO TRADE");
   assert.equal(report.dataReliability.status, "PARTIAL");
+  assert.equal(report.bias, "Unavailable");
+  assert.equal(report.biasCoveragePercent, 0);
   assert.deepEqual(report.dataReliability.missingTimeframes, ["D1", "H4", "H1", "M15"]);
   assert.equal(report.opportunities.length, 2);
   assert.ok(report.opportunities.every((opportunity) => opportunity.status !== "ACTIVE"));
@@ -93,6 +105,28 @@ test("duplicate and misaligned candles are excluded and surfaced in reliability 
   assert.equal(report.dataReliability.history.M15.count, 1);
 });
 
+test("missing higher-timeframe evidence is excluded and unqualified candidates have no rank", () => {
+  const now = Date.parse("2026-12-17T12:00:00Z");
+  const m15 = Array.from({ length: 60 }, (_, index) => {
+    const close = 1.25 + index * 0.00001;
+    return {
+      timestamp: Math.floor(now / 900_000) * 900_000 - (60 - index) * 900_000,
+      open: close - 0.00002,
+      high: close + 0.0001,
+      low: close - 0.0001,
+      close,
+      volume: 0,
+    };
+  });
+  const report = analyzeMarket({ D1: [], H4: [], H1: [], M15: m15 }, { now });
+  assert.ok(report.opportunities.every((opportunity) =>
+    opportunity.factors.some((factor) => /D1 trend is unavailable/.test(factor.label) && factor.points === 0)
+  ));
+  assert.ok(report.opportunities.every((opportunity) =>
+    opportunity.status === "INVALIDATED" && opportunity.rankScore === 0
+  ));
+});
+
 test("confirmed D1 swing bases and tops are reported as demand and supply zones", () => {
   const now = 1_800_000_000_000;
   const duration = 24 * 60 * 60_000;
@@ -112,6 +146,10 @@ test("confirmed D1 swing bases and tops are reported as demand and supply zones"
   const report = analyzeMarket({ D1: d1 }, { now, quote: { price: 1.30 } });
   assert.ok(report.zones.demand.some((zone) => zone.low === 1.28));
   assert.ok(report.zones.supply.some((zone) => zone.high === 1.32));
+  assert.ok(report.levels.majorSupport < 1.30);
+  assert.ok(report.levels.majorResistance > 1.30);
+  assert.ok(report.levels.supports.every((level) => level < 1.30 && 1.30 - level <= 0.003));
+  assert.ok(report.levels.resistances.every((level) => level > 1.30 && level - 1.30 <= 0.003));
 });
 
 test("both directions are ranked from the available confluence and SAST sessions", () => {
@@ -142,6 +180,60 @@ test("both directions are ranked from the available confluence and SAST sessions
   assert.equal(report.sessions.length, 3);
   assert.equal(report.sessions[0].name, "Asian");
   assert.ok(report.opportunities.every((item) => item.status !== "ACTIVE" || report.recommendation === item.direction));
+});
+
+test("weighted bias follows bearish D1/H4 despite a lower-timeframe BUY and excludes missing H1", () => {
+  const now = Date.parse("2026-12-17T12:00:00Z");
+  const build = (count, duration, direction) => Array.from({ length: count }, (_, index) => {
+    const close = 1.3 + direction * index * 0.00002;
+    return {
+      timestamp: Math.floor(now / duration) * duration - (count - index) * duration,
+      open: close - direction * 0.000005,
+      high: close + 0.00005,
+      low: close - 0.00005,
+      close,
+      volume: 0,
+    };
+  });
+  const report = analyzeMarket({
+    D1: build(220, 86_400_000, -1),
+    H4: build(220, 14_400_000, -1),
+    H1: [],
+    M15: build(220, 900_000, 1),
+  }, { now });
+  assert.equal(report.bias, "Bearish");
+  assert.equal(report.biasCoveragePercent, 80);
+  assert.ok(report.biasExplanation.includes("unavailable timeframes excluded: H1"));
+  assert.equal(report.trends.D1, "bearish");
+  assert.equal(report.trends.H4, "bearish");
+});
+
+test("stale higher-timeframe candles are excluded from bias and price levels", () => {
+  const now = Date.parse("2026-12-17T12:00:00Z");
+  const build = (count, duration, direction, endTime) => Array.from({ length: count }, (_, index) => {
+    const close = 1.3 + direction * index * 0.00002;
+    return {
+      timestamp: Math.floor(endTime / duration) * duration - (count - index) * duration,
+      open: close - direction * 0.000005,
+      high: close + 0.00005,
+      low: close - 0.00005,
+      close,
+      volume: 0,
+    };
+  });
+  const report = analyzeMarket({
+    D1: build(220, 86_400_000, -1, now - 7 * 86_400_000),
+    H4: build(220, 14_400_000, -1, now - 4 * 86_400_000),
+    H1: [],
+    M15: build(220, 900_000, 1, now),
+  }, { now });
+  assert.deepEqual(report.dataReliability.staleTimeframes, ["D1", "H4"]);
+  assert.equal(report.trends.D1, "unclear");
+  assert.equal(report.trends.H4, "unclear");
+  assert.equal(report.bias, "Neutral");
+  assert.equal(report.biasCoveragePercent, 10);
+  assert.equal(report.levels.majorSupport, null);
+  assert.equal(report.levels.majorResistance, null);
 });
 
 test("aligned higher-timeframe confluence plus entry confirmation can activate BUY and SELL", () => {
@@ -205,7 +297,8 @@ test("setups expire at 22:00 SAST and cannot remain ACTIVE afterward", () => {
   });
   const report = analyzeMarket({ M15: candles }, { now, marketOpen: true, spreadPips: 1 });
   assert.ok(report.opportunities.every((opportunity) =>
-    opportunity.status !== "ACTIVE" && opportunity.reasons.some((reason) => /expired at 22:00 SAST/.test(reason))
+    opportunity.status === "EXPIRED" && opportunity.rankScore === 0 &&
+      opportunity.reasons.some((reason) => /expired at 22:00 SAST/.test(reason))
   ));
 });
 

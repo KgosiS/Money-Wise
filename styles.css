@@ -1277,6 +1277,9 @@ td { border-color: var(--line); color: #334155; font-size: 12px; }
 .setup-status.active { background: #effaf5; color: #087653; }
 .setup-status.pending { background: #fff9eb; color: #79550e; }
 .setup-status.invalidated { background: #fff3f3; color: #b4232d; }
+.setup-status.expired { background: #f1f5f9; color: #64748b; }
+.setup-status.blocked_by_risk { background: #fff3f3; color: #b4232d; }
+.bias-explanation { margin-top: 12px; color: #536276; font-size: 12px; line-height: 1.65; }
 .opportunity-levels, .opportunity-risk, .opportunity-reasons, .opportunity-confirmation,
 .session-card p {
   color: #536276;

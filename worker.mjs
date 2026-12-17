@@ -1464,12 +1464,41 @@ function duplicateCandleCount(rows) {
   let duplicates = 0;
   for (const row of rows) {
     const rawTime = row?.openTime ?? row?.datetime ?? row?.timestamp ?? row?.time;
-    const time = typeof rawTime === "number" ? rawTime : Date.parse(rawTime);
+    const numericTimestamp = typeof rawTime === "number" ||
+      (typeof rawTime === "string" && /^\d{10,13}$/.test(rawTime));
+    const parsed = numericTimestamp ? Number(rawTime) : Date.parse(rawTime);
+    const time = Number.isFinite(parsed) && Math.abs(parsed) < 100_000_000_000 ? parsed * 1000 : parsed;
     if (!Number.isFinite(time)) continue;
     if (seen.has(time)) duplicates += 1;
     else seen.add(time);
   }
   return duplicates;
+}
+
+async function fetchMarketJson(url, provider) {
+  const controller = new AbortController();
+  const timeoutMs = 10_000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      headers: { accept: "application/json" },
+      signal: controller.signal,
+    });
+    let body;
+    try {
+      body = await response.json();
+    } catch {
+      throw new Error(`${provider} returned an unreadable JSON response (HTTP ${response.status}).`);
+    }
+    return { response, body };
+  } catch (cause) {
+    if (controller.signal.aborted) {
+      throw new Error(`${provider} request timed out after ${timeoutMs / 1000} seconds.`);
+    }
+    throw cause;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function needsCandleRecovery(candles, timeframe) {
@@ -1544,9 +1573,9 @@ async function yahooRequest(timeframe) {
   const url = new URL("https://query1.finance.yahoo.com/v8/finance/chart/GBPUSD=X");
   url.searchParams.set("interval", interval);
   url.searchParams.set("range", range);
-  const response = await fetch(url, { headers: { accept: "application/json" } });
+  const { response, body } = await fetchMarketJson(url, "Yahoo Finance");
   if (!response.ok) throw new Error(`Yahoo Finance returned HTTP ${response.status}.`);
-  return response.json();
+  return body;
 }
 
 async function yahooQuote() {
@@ -1594,13 +1623,7 @@ function normalizeFormingCandle(row, timeframe, now = Date.now()) {
 async function providerRequest(path, params = {}) {
   const url = new URL(path, "https://biquote.io");
   for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value);
-  const response = await fetch(url, { headers: { accept: "application/json" } });
-  let body;
-  try {
-    body = await response.json();
-  } catch {
-    throw new Error(`BiQuote returned an unreadable response (HTTP ${response.status}).`);
-  }
+  const { response, body } = await fetchMarketJson(url, "BiQuote");
   if (!response.ok || body?.error || body?.message && !Array.isArray(body.bars)) {
     const failure = new Error(body?.message ?? `BiQuote returned HTTP ${response.status}.`);
     failure.status = response.status === 429 || response.status === 503 ? response.status : 502;
@@ -1697,8 +1720,8 @@ function newYorkMarketOpen(now) {
   return weekday !== "Fri" || hour < 17;
 }
 
-export async function sizeOpportunitiesForUser(analysis, env, userId, settings, quote) {
-  const day = southAfricaDate();
+export async function sizeOpportunitiesForUser(analysis, env, userId, settings, quote, now = Date.now()) {
+  const day = southAfricaDate(new Date(now));
   const [daily, openTrades, todayTrades] = await Promise.all([
     env.DB.prepare(
       "SELECT COALESCE(SUM(pnl_zar), 0) AS realized FROM trades WHERE user_id = ? AND status = 'CLOSED' AND exit_day = ?"
@@ -1721,6 +1744,14 @@ export async function sizeOpportunitiesForUser(analysis, env, userId, settings, 
   }, 0);
   const maxDailyLossZar = Number(settings.balanceZar) * Number(settings.maxDailyLossPercent) / 100;
   for (const opportunity of analysis.opportunities ?? []) {
+    if (opportunity.expiresAt && Date.parse(opportunity.expiresAt) <= now) {
+      if (opportunity.status !== "EXPIRED") {
+        opportunity.reasons = [...(opportunity.reasons ?? []), "Setup expired at 22:00 SAST."];
+      }
+      opportunity.status = "EXPIRED";
+      opportunity.rankScore = 0;
+      continue;
+    }
     if (!Number.isFinite(opportunity.stopPips) || opportunity.stopPips <= 0) continue;
     const sizing = calculatePositionRisk({
       balanceZar: Number(settings.balanceZar),
@@ -1737,18 +1768,23 @@ export async function sizeOpportunitiesForUser(analysis, env, userId, settings, 
       : null;
     opportunity.risk = sizing;
     opportunity.risk.status = sizing.positionTooLarge ? "UNSUITABLE CAPITAL" : "WITHIN TRADE LIMIT";
-    if (opportunity.status !== "ACTIVE") continue;
+    const riskEligible = opportunity.status === "ACTIVE" ||
+      opportunity.status === "PENDING" && opportunity.technicalStatus === "VALID";
+    if (!riskEligible) continue;
     if (sizing.positionTooLarge) {
-      opportunity.status = "PENDING";
+      opportunity.status = "BLOCKED_BY_RISK";
+      opportunity.technicalStatus = "VALID";
       opportunity.risk.status = "UNSUITABLE CAPITAL";
       opportunity.reasons.push("The broker minimum exceeds the configured ZAR risk budget.");
     } else if (Number(todayTrades.count) >= Number(settings.maxTradesPerDay)) {
-      opportunity.status = "PENDING";
+      opportunity.status = "BLOCKED_BY_RISK";
+      opportunity.technicalStatus = "VALID";
       opportunity.risk.status = "DAILY TRADE LIMIT";
       opportunity.reasons.push("Configured maximum daily trade count has been reached.");
     } else if (Number(daily.realized) <= -maxDailyLossZar ||
         Number(daily.realized) - openRisk - sizing.estimatedRiskZar <= -maxDailyLossZar) {
-      opportunity.status = "PENDING";
+      opportunity.status = "BLOCKED_BY_RISK";
+      opportunity.technicalStatus = "VALID";
       opportunity.risk.status = "DAILY LOSS LIMIT";
       opportunity.reasons.push("The configured maximum daily loss would be exceeded.");
     }
@@ -1922,6 +1958,7 @@ async function handleMarket(env, user = null) {
         opportunity.confidence = opportunity.score;
         opportunity.factors.push({ points: -5, label: "Duplicate provider candles were removed; confidence reduced." });
         if (opportunity.status === "ACTIVE") opportunity.status = "PENDING";
+        opportunity.rankScore = ["EXPIRED", "INVALIDATED"].includes(opportunity.status) ? 0 : opportunity.score;
       }
       analysis.recommendation = "NO TRADE";
       analysis.entryZone = null;
@@ -1950,7 +1987,7 @@ async function handleMarket(env, user = null) {
         : "A quote or validated candle is stale/unavailable; opportunities remain non-actionable.");
     }
     if (user) {
-      await sizeOpportunitiesForUser(analysis, env, user.id, await getSettings(user.id, env), quote);
+      await sizeOpportunitiesForUser(analysis, env, user.id, await getSettings(user.id, env), quote, now);
     }
     const retryAfter = results.find((result) => result.retryAfter)?.retryAfter;
     return json({
@@ -2020,6 +2057,17 @@ export function reconcileScheduledSetups(analysis, previous, quote, now) {
       .map((item) => [item.direction, item]),
   );
   analysis.opportunities = (analysis.opportunities ?? []).map((opportunity) => {
+    const expiresAt = Date.parse(opportunity.expiresAt);
+    if (Number.isFinite(expiresAt) && expiresAt <= now) {
+      return opportunity.status === "EXPIRED"
+        ? { ...opportunity, rankScore: 0 }
+        : {
+          ...opportunity,
+          status: "EXPIRED",
+          rankScore: 0,
+          reasons: [...(opportunity.reasons ?? []), "Setup expired at 22:00 SAST."],
+        };
+    }
     const prior = priorOpportunities.get(opportunity.direction);
     if (!prior) return opportunity;
     const expired = prior.expiresAt && Date.parse(prior.expiresAt) <= now;
@@ -2027,10 +2075,13 @@ export function reconcileScheduledSetups(analysis, previous, quote, now) {
     const stopped = Number.isFinite(price) && Number.isFinite(prior.stopLoss) &&
       (prior.direction === "BUY" ? price <= prior.stopLoss : price >= prior.stopLoss);
     if (!expired && !stopped && opportunity.status !== "INVALIDATED") return opportunity;
+    const status = expired ? "EXPIRED" : "INVALIDATED";
     return {
       ...prior,
-      status: "INVALIDATED",
-      invalidatedAt: new Date(now).toISOString(),
+      status,
+      technicalStatus: expired ? prior.technicalStatus : "INVALIDATED",
+      rankScore: 0,
+      ...(expired ? { expiredAt: new Date(now).toISOString() } : { invalidatedAt: new Date(now).toISOString() }),
       reasons: [
         ...(prior.reasons ?? []),
         expired ? "Setup expired at 22:00 SAST." :
@@ -2085,7 +2136,7 @@ export async function scheduledMarketAnalysis(env, now = Date.now()) {
           now,
         );
         const settings = await getSettings(account.id, env);
-        await sizeOpportunitiesForUser(report, env, account.id, settings, market.quote);
+        await sizeOpportunitiesForUser(report, env, account.id, settings, market.quote, now);
         const savedAt = new Date(now).toISOString();
         await env.DB.prepare(
           "INSERT INTO reports (user_id, trading_day, report_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, trading_day) DO UPDATE SET report_json = excluded.report_json, updated_at = excluded.updated_at"

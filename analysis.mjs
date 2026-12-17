@@ -1,5 +1,16 @@
 const PIP = 0.0001;
 const PERIODS = { M15: 15 * 60_000, H1: 60 * 60_000, H4: 4 * 60 * 60_000, D1: 24 * 60 * 60_000 };
+const MAX_TIMEFRAME_AGE = { M15: 45 * 60_000, H1: 72 * 60 * 60_000, H4: 72 * 60 * 60_000, D1: 5 * 24 * 60 * 60_000 };
+const OPPORTUNITY_MAX_POINTS = 121;
+const BIAS_WEIGHTS = { D1: 40, H4: 30, H1: 20, M15: 10 };
+
+function candleTimestamp(value) {
+  const numericTimestamp = typeof value === "number" ||
+    (typeof value === "string" && /^\d{10,13}$/.test(value));
+  const timestamp = numericTimestamp ? Number(value) : Date.parse(value);
+  if (!Number.isFinite(timestamp)) return NaN;
+  return Math.abs(timestamp) < 100_000_000_000 ? timestamp * 1000 : timestamp;
+}
 
 export function normalizeCandles(rows, timeframe, now = Date.now()) {
   const duration = PERIODS[timeframe];
@@ -10,7 +21,7 @@ export function normalizeCandles(rows, timeframe, now = Date.now()) {
     if (!row || typeof row !== "object" || Array.isArray(row)) continue;
     if (row.isOpen === true) continue;
     const rawTime = row.openTime ?? row.datetime ?? row.timestamp ?? row.time;
-    const time = typeof rawTime === "number" ? rawTime : Date.parse(rawTime);
+    const time = candleTimestamp(rawTime);
     const open = Number(row.open);
     const high = Number(row.high);
     const low = Number(row.low);
@@ -116,11 +127,14 @@ function expectedWeekendGap(previous, current, timeframe) {
   return currentDay === 0 || currentDay === 1;
 }
 
-function swingLevels(candles, currentPrice) {
+function swingLevels(candles, currentPrice, atrValue, now) {
+  const recent = candles.filter((candle) =>
+    candle.timestamp >= now - 90 * 24 * 60 * 60_000 && candle.timestamp <= now
+  ).slice(-90);
   const points = [];
-  for (let i = 2; i < candles.length - 2; i += 1) {
-    const candle = candles[i];
-    const neighbours = candles.slice(i - 2, i).concat(candles.slice(i + 1, i + 3));
+  for (let i = 2; i < recent.length - 2; i += 1) {
+    const candle = recent[i];
+    const neighbours = recent.slice(i - 2, i).concat(recent.slice(i + 1, i + 3));
     if (neighbours.every((other) => candle.high > other.high)) points.push({ type: "resistance", price: candle.high });
     if (neighbours.every((other) => candle.low < other.low)) points.push({ type: "support", price: candle.low });
   }
@@ -128,7 +142,24 @@ function swingLevels(candles, currentPrice) {
     .map((point) => point.price).sort((a, b) => b - a);
   const resistances = points.filter((point) => point.type === "resistance" && point.price > currentPrice)
     .map((point) => point.price).sort((a, b) => a - b);
-  return { supports: [...new Set(supports)].slice(0, 3), resistances: [...new Set(resistances)].slice(0, 3) };
+  const maxNearbyDistance = Math.max(Number.isFinite(atrValue) ? atrValue * 2 : 0, 0.003);
+  const majorSupport = recent.map((candle) => candle.low)
+    .filter((level) => level < currentPrice).sort((a, b) => a - b)[0] ?? null;
+  const majorResistance = recent.map((candle) => candle.high)
+    .filter((level) => level > currentPrice).sort((a, b) => b - a)[0] ?? null;
+  const nearbySupport = [...new Set(supports)]
+    .filter((level) => currentPrice - level <= maxNearbyDistance).slice(0, 3);
+  const nearbyResistance = [...new Set(resistances)]
+    .filter((level) => level - currentPrice <= maxNearbyDistance).slice(0, 3);
+  return {
+    supports: nearbySupport,
+    resistances: nearbyResistance,
+    nearbySupport: nearbySupport[0] ?? null,
+    nearbyResistance: nearbyResistance[0] ?? null,
+    majorSupport,
+    majorResistance,
+    lookbackDays: recent.length,
+  };
 }
 
 function supplyDemandZones(candles, currentPrice) {
@@ -255,6 +286,60 @@ function snapshot(candles) {
   };
 }
 
+function timeframeBias(timeframe, trend, structure, item, fresh) {
+  if (!fresh) return { available: false, value: null, explanation: `${timeframe} unavailable (stale or missing candles)` };
+  const components = [];
+  if (trend !== "unclear") {
+    const value = trend === "bullish" ? 1 : trend === "bearish" ? -1 : 0;
+    components.push({ weight: 0.5, value, label: `${timeframe} EMA/price trend ${trend}` });
+  }
+  if (structure !== "Insufficient swing points") {
+    const value = structure === "Higher highs and higher lows" ? 1
+      : structure === "Lower highs and lower lows" ? -1 : 0;
+    components.push({ weight: 0.3, value, label: `${timeframe} structure: ${structure.toLowerCase()}` });
+  }
+  if (item.rsi14 != null && item.macd != null && item.macdSignal != null) {
+    const value = item.rsi14 >= 52 && item.macd > item.macdSignal ? 1
+      : item.rsi14 <= 48 && item.macd < item.macdSignal ? -1 : 0;
+    components.push({ weight: 0.2, value, label: `${timeframe} RSI/MACD momentum ${value > 0 ? "bullish" : value < 0 ? "bearish" : "mixed"}` });
+  }
+  if (!components.length) return { available: false, value: null, explanation: `${timeframe} unavailable` };
+  const totalWeight = components.reduce((sum, component) => sum + component.weight, 0);
+  const value = components.reduce((sum, component) => sum + component.value * component.weight, 0) / totalWeight;
+  return {
+    available: true,
+    value,
+    explanation: `${timeframe} ${value > 0.15 ? "bullish" : value < -0.15 ? "bearish" : "neutral"} (${components.map((component) => component.label).join("; ")})`,
+  };
+}
+
+function directionalBias(trends, structures, indicators, freshTimeframes) {
+  const evidence = Object.fromEntries(Object.keys(BIAS_WEIGHTS).map((timeframe) => [
+    timeframe,
+    timeframeBias(timeframe, trends[timeframe], structures[timeframe], indicators[timeframe], freshTimeframes[timeframe]),
+  ]));
+  const available = Object.entries(BIAS_WEIGHTS).filter(([timeframe]) => evidence[timeframe].available);
+  const coverage = available.reduce((sum, [timeframe, weight]) => sum + weight, 0);
+  if (!coverage) {
+    return {
+      bias: "Unavailable",
+      score: null,
+      coveragePercent: 0,
+      explanation: "Directional bias unavailable: no timeframe has validated trend, structure or momentum evidence.",
+      evidence,
+    };
+  }
+  const score = available.reduce((sum, [timeframe, weight]) =>
+    sum + evidence[timeframe].value * weight, 0) / 100;
+  return {
+    bias: score > 0.15 ? "Bullish" : score < -0.15 ? "Bearish" : "Neutral",
+    score: Number(score.toFixed(3)),
+    coveragePercent: coverage,
+    explanation: `${score > 0.15 ? "Bullish" : score < -0.15 ? "Bearish" : "Neutral"} weighted bias (${coverage}% timeframe weight available): ${available.map(([timeframe]) => evidence[timeframe].explanation).join("; ")}${coverage < 100 ? `; unavailable timeframes excluded: ${Object.keys(BIAS_WEIGHTS).filter((timeframe) => !evidence[timeframe].available).join(", ")}` : ""}.`,
+    evidence,
+  };
+}
+
 function candleHistory(candles, timeframe) {
   const duration = PERIODS[timeframe];
   const gaps = [];
@@ -346,7 +431,7 @@ function makeOpportunity(direction, context) {
   for (const [timeframe, points] of [["D1", 16], ["H4", 15], ["H1", 12]]) {
     if (trends[timeframe] === trend) add(points, `${timeframe} EMA structure is ${trend}.`);
     else if (trends[timeframe] !== "unclear") add(-Math.round(points * 0.6), `${timeframe} trend conflicts with ${direction}.`);
-    else add(-8, `${timeframe} trend is unavailable; this cannot support a confirmed setup.`);
+    else add(0, `${timeframe} trend is unavailable and was excluded from scoring.`);
   }
   for (const timeframe of ["D1", "H4"]) {
     const structure = structures[timeframe] ?? "";
@@ -356,17 +441,22 @@ function makeOpportunity(direction, context) {
     } else if (structure === "Mixed swing structure") {
       add(-3, `${timeframe} swing structure is mixed.`);
     } else if (structure === "Insufficient swing points") {
-      add(-3, `${timeframe} swing structure is unavailable.`);
+      add(0, `${timeframe} swing structure is unavailable and was excluded from scoring.`);
+    } else if (structure === "Stale candles") {
+      add(0, `${timeframe} swing structure is stale and was excluded from scoring.`);
     }
   }
   for (const timeframe of ["H4", "H1"]) {
     const item = indicators[timeframe];
-    if (item.rsi14 != null && item.macd != null && item.macdSignal != null &&
+    if (!context.freshTimeframes[timeframe] ||
+        item.rsi14 == null || item.macd == null || item.macdSignal == null) {
+      add(0, `${timeframe} RSI/MACD momentum is unavailable or stale and was excluded from scoring.`);
+    } else if (
         (isBuy
           ? item.rsi14 >= 50 && item.rsi14 < 70 && item.macd > item.macdSignal
           : item.rsi14 <= 50 && item.rsi14 > 30 && item.macd < item.macdSignal)) {
       add(5, `${timeframe} RSI and MACD momentum support ${direction}.`);
-    } else if (item.rsi14 != null && item.macd != null && item.macdSignal != null) {
+    } else {
       add(-2, `${timeframe} RSI/MACD momentum is not aligned.`);
     }
   }
@@ -417,11 +507,12 @@ function makeOpportunity(direction, context) {
   const directionAligned = [trends.D1, trends.H4, trends.H1].every((item) => item === trend);
   const momentumAligned = ["H4", "H1"].every((timeframe) => {
     const item = indicators[timeframe];
-    return item.rsi14 != null && item.macd != null && item.macdSignal != null &&
+    return context.freshTimeframes[timeframe] &&
+      item.rsi14 != null && item.macd != null && item.macdSignal != null &&
       (isBuy ? item.rsi14 >= 50 && item.rsi14 < 70 && item.macd > item.macdSignal
         : item.rsi14 <= 50 && item.rsi14 > 30 && item.macd < item.macdSignal);
   });
-  const pullback = hasPullback(candles.H1, trend);
+  const pullback = context.freshTimeframes.H1 && hasPullback(candles.H1, trend);
   if (pullback) add(6, `H1 ${trend} pullback is confirmed against EMA 20.`);
   const confirmation = candleConfirmation && (breakoutRetest || pullback);
   const priceFresh = now - current.timestamp <= 45 * 60_000;
@@ -429,28 +520,35 @@ function makeOpportunity(direction, context) {
   const expiry = southAfricaDate(new Date(now));
   const expiryAt = new Date(`${expiry}T20:00:00.000Z`).toISOString();
   const notExpired = now < Date.parse(expiryAt);
-  const active = score >= 68 && directionAligned && momentumAligned && confirmation &&
-    stopPips != null && stopPips >= 5 && stopPips <= 35 && priceFresh && marketOpen && spreadAllowed && notExpired;
+  const scoreOn100 = Math.round(Math.max(0, Math.min(100, score / OPPORTUNITY_MAX_POINTS * 100)));
+  const technicalReady = scoreOn100 >= 60 && directionAligned && momentumAligned && confirmation &&
+    context.freshTimeframes.M15 &&
+    stopPips != null && stopPips >= 5 && stopPips <= 35;
+  const active = technicalReady && priceFresh && marketOpen && spreadAllowed && notExpired;
   const pendingReasons = [];
   if (!directionAligned) pendingReasons.push("D1, H4 and H1 are not fully aligned.");
   if (!momentumAligned) pendingReasons.push("Higher-timeframe RSI/MACD confirmation is incomplete.");
   if (!confirmation) pendingReasons.push("Wait for a closed M15 reversal plus H1 pullback or M15 breakout retest.");
   if (!priceFresh) pendingReasons.push("Latest M15 candle is stale.");
   if (!marketOpen) pendingReasons.push("Market is closed; setup cannot be actionable.");
-  if (!spreadAllowed) pendingReasons.push("Spread exceeds the configured research limit.");
+  if (!spreadAllowed) pendingReasons.push(Number.isFinite(spreadPips)
+    ? `Spread ${spreadPips.toFixed(1)} pips exceeds the 2.5-pip research limit.`
+    : "Spread is unavailable; the opportunity cannot be ACTIVE.");
   if (!notExpired) pendingReasons.push("The setup has expired at 22:00 SAST.");
   if (stopPips == null || stopPips < 5 || stopPips > 35) pendingReasons.push("A valid 5–35 pip ATR-based stop is unavailable.");
-  const status = active ? "ACTIVE" : !notExpired || score < 35 || stop == null ? "INVALIDATED" : "PENDING";
+  const status = !notExpired ? "EXPIRED" : active ? "ACTIVE" : scoreOn100 < 35 || stop == null ? "INVALIDATED" : "PENDING";
+  const factorReasons = factors.map((factor) => factor.label);
   return {
     instrument: "GBP/USD",
     direction,
     status,
-    score: Math.max(0, Math.min(100, Math.round(score))),
-    confidence: Math.max(0, Math.min(100, Math.round(score))),
+    score: scoreOn100,
+    rankScore: ["INVALIDATED", "EXPIRED"].includes(status) ? 0 : scoreOn100,
+    confidence: scoreOn100,
+    scoreScale: "Fixed 121-point confluence model, normalized to 0-100; unavailable evidence is excluded.",
+    technicalStatus: technicalReady ? "VALID" : scoreOn100 < 35 || stop == null ? "INVALIDATED" : "PENDING",
     factors,
-    reasons: status === "ACTIVE"
-      ? factors.filter((factor) => factor.points > 0).map((factor) => factor.label)
-      : [...factors.filter((factor) => factor.points > 0).map((factor) => factor.label), ...pendingReasons],
+    reasons: status === "ACTIVE" ? factorReasons : [...factorReasons, ...pendingReasons],
     entryZone,
     stopLoss: stop == null ? null : Number(stop.toFixed(5)),
     takeProfits: stop == null ? [] : [1, 2, 3].map((multiple) =>
@@ -478,16 +576,19 @@ export function analyzeMarket(input, {
     Array.isArray(input?.[timeframe]) ? input[timeframe] : [],
   ]));
   const duplicateCandles = Object.fromEntries(timeframes.map((timeframe) => {
-    const validTimes = rawCandles[timeframe]
-      .filter((candle) => candle && Number.isFinite(candle.timestamp) &&
-        candle.timestamp % PERIODS[timeframe] === 0)
-      .map((candle) => candle.timestamp);
+    const validTimes = rawCandles[timeframe].map((candle) =>
+      candleTimestamp(candle?.timestamp ?? candle?.openTime ?? candle?.datetime ?? candle?.time)
+    ).filter((timestamp) => Number.isFinite(timestamp) && timestamp % PERIODS[timeframe] === 0);
     return [timeframe, validTimes.length - new Set(validTimes).size];
   }));
   const candles = Object.fromEntries(timeframes.map((timeframe) => [
     timeframe,
-    rawCandles[timeframe].filter((candle) => candle && Number.isFinite(candle.timestamp) &&
+    rawCandles[timeframe].map((candle) => ({
+      ...candle,
+      timestamp: candleTimestamp(candle?.timestamp ?? candle?.openTime ?? candle?.datetime ?? candle?.time),
+    })).filter((candle) => candle && Number.isFinite(candle.timestamp) &&
       candle.timestamp % PERIODS[timeframe] === 0 &&
+      candle.timestamp + PERIODS[timeframe] <= now &&
       [candle.open, candle.high, candle.low, candle.close].every(Number.isFinite) &&
       candle.low > 0 && candle.high >= Math.max(candle.open, candle.close, candle.low) &&
       candle.low <= Math.min(candle.open, candle.close, candle.high))
@@ -498,18 +599,57 @@ export function analyzeMarket(input, {
   const missing = timeframes.filter((timeframe) => candles[timeframe].length < minimumBars[timeframe]);
   const history = Object.fromEntries(timeframes.map((timeframe) => [timeframe, candleHistory(candles[timeframe], timeframe)]));
   const gaps = timeframes.filter((timeframe) => history[timeframe].gaps.length > 0);
+  const freshTimeframes = Object.fromEntries(timeframes.map((timeframe) => {
+    const latest = candles[timeframe].at(-1);
+    return [timeframe, Boolean(latest && now - latest.timestamp >= 0 &&
+      now - latest.timestamp <= MAX_TIMEFRAME_AGE[timeframe])];
+  }));
+  const staleTimeframes = timeframes.filter((timeframe) =>
+    candles[timeframe].length > 0 && !freshTimeframes[timeframe]
+  );
   const latest = candles.M15.at(-1);
-  const stale = !latest || now - latest.timestamp > 45 * 60_000;
+  const stale = !freshTimeframes.M15;
   const indicators = Object.fromEntries(timeframes.map((timeframe) => [timeframe, snapshot(candles[timeframe])]));
-  const trends = Object.fromEntries(timeframes.map((timeframe) => [timeframe, trendFor(candles[timeframe])]));
-  const structures = Object.fromEntries(["D1", "H4", "H1", "M15"].map((timeframe) =>
-    [timeframe, marketStructure(candles[timeframe])]));
+  const trends = Object.fromEntries(timeframes.map((timeframe) => [
+    timeframe,
+    freshTimeframes[timeframe] ? trendFor(candles[timeframe]) : "unclear",
+  ]));
+  const structures = Object.fromEntries(timeframes.map((timeframe) => [
+    timeframe,
+    freshTimeframes[timeframe] ? marketStructure(candles[timeframe]) : "Stale candles",
+  ]));
+  for (const timeframe of timeframes) {
+    if (!freshTimeframes[timeframe]) indicators[timeframe].trend = "unclear";
+  }
+  const bias = directionalBias(trends, structures, indicators, freshTimeframes);
+  const reliabilityNotes = [];
+  if (missing.length) reliabilityNotes.push(`Unavailable or insufficient indicator history: ${missing.join(", ")}.`);
+  if (gaps.length) reliabilityNotes.push(`Validated candles remain usable, but gaps exist in ${gaps.join(", ")}; confidence is reduced.`);
+  if (staleTimeframes.length) reliabilityNotes.push(
+    `Latest candles are stale for ${staleTimeframes.join(", ")}; those timeframes are excluded from directional bias and confirmation.`
+  );
+  if (timeframes.some((timeframe) => duplicateCandles[timeframe] > 0)) {
+    reliabilityNotes.push("Duplicate candles were removed before indicator calculation.");
+  }
+  if (!reliabilityNotes.length) reliabilityNotes.push("Available candles passed OHLC, timestamp, freshness and duplicate checks.");
+  const validatedTrends = timeframes.map((timeframe) => [timeframe, trends[timeframe]])
+    .filter(([, trend]) => trend !== "unclear" && trend !== "mixed");
+  const alignedTrend = validatedTrends.length > 1 &&
+    validatedTrends.every(([, trend]) => trend === validatedTrends[0][1]);
+  const timeframeAlignment = Object.fromEntries(timeframes.map((timeframe) => [
+    timeframe,
+    trends[timeframe] === "unclear" ? "Unavailable" : trends[timeframe],
+  ]));
   const price = quote?.price ?? latest?.close ?? null;
   const result = {
     generatedAt: new Date(now).toISOString(),
     recommendation: "NO TRADE",
     direction: trends.D1 === "unclear" ? "Unavailable" : trends.D1,
-    bias: "Neutral",
+    bias: bias.bias,
+    biasScore: bias.score,
+    biasCoveragePercent: bias.coveragePercent,
+    biasExplanation: bias.explanation,
+    biasEvidence: bias.evidence,
     reasons: [],
     levels: { supports: [], resistances: [], previousDayHigh: null, previousDayLow: null, averageDailyRange: null },
     zones: { demand: [], supply: [] },
@@ -519,26 +659,27 @@ export function analyzeMarket(input, {
     marketOpen,
     source,
     dataReliability: {
-      status: missing.length ? "PARTIAL" : gaps.length ? "GAPS DETECTED" : stale ? "STALE" : "VALIDATED",
+      status: missing.length ? "PARTIAL" : gaps.length ? "GAPS DETECTED" :
+        staleTimeframes.length ? "STALE TIMEFRAMES" : "VALIDATED",
       missingTimeframes: missing,
+      staleTimeframes,
+      evidenceCoveragePercent: bias.coveragePercent,
       unexpectedGaps: Object.fromEntries(gaps.map((timeframe) => [timeframe, history[timeframe].gaps.length])),
       duplicateCandles,
       history,
-      note: missing.length ? `Unavailable or insufficient indicator history: ${missing.join(", ")}.` :
-        gaps.length ? `Validated candles remain usable, but gaps exist in ${gaps.join(", ")}; confidence is reduced.` :
-          timeframes.some((timeframe) => duplicateCandles[timeframe] > 0)
-            ? "Duplicate candles were removed before indicator calculation."
-            :
-          "Available candles passed OHLC, timestamp and duplicate checks.",
+      note: reliabilityNotes.join(" "),
     },
     opportunities: [],
     sessions: [],
     price,
     multiTimeframe: {
       trends,
-      agreement: ["D1", "H4", "H1"].every((timeframe) => trends[timeframe] === trends.D1 && trends.D1 !== "unclear")
-        ? "D1, H4 and H1 agree"
-        : "Timeframes conflict or are unavailable",
+      alignment: timeframeAlignment,
+      agreement: alignedTrend
+        ? `${validatedTrends.map(([timeframe]) => timeframe).join(", ")} agree ${validatedTrends[0][1]}; unavailable or mixed timeframes are excluded.`
+        : validatedTrends.length > 1
+          ? "Validated timeframes conflict; inspect D1/H4 direction before considering M15."
+          : "Insufficient validated timeframe trends to establish alignment.",
       entryTimeframe: "M15",
     },
   };
@@ -549,28 +690,31 @@ export function analyzeMarket(input, {
     southAfricaDate(new Date(candle.timestamp)) === southAfricaDate(new Date(now))
   );
   if (price != null) {
+    const dailyAtr = indicators.D1.atr14;
+    const recentDaily = freshTimeframes.D1 ? d1.slice(-100) : [];
     result.levels = {
-      ...swingLevels(d1.slice(-100), price),
+      ...swingLevels(recentDaily, price, dailyAtr, now),
       todayHigh: todayCandles.length ? Math.max(...todayCandles.map((candle) => candle.high)) : null,
       todayLow: todayCandles.length ? Math.min(...todayCandles.map((candle) => candle.low)) : null,
-      previousDayHigh: d1.at(-1)?.high ?? null,
-      previousDayLow: d1.at(-1)?.low ?? null,
-      averageDailyRange: d1.length >= 14
+      previousDayHigh: freshTimeframes.D1 ? d1.at(-1)?.high ?? null : null,
+      previousDayLow: freshTimeframes.D1 ? d1.at(-1)?.low ?? null : null,
+      averageDailyRange: freshTimeframes.D1 && d1.length >= 14
         ? d1.slice(-14).reduce((sum, candle) => sum + candle.high - candle.low, 0) / 14
         : null,
     };
-    result.zones = supplyDemandZones(d1.slice(-100), price);
+    result.zones = supplyDemandZones(recentDaily, price);
   }
   if (current && previous) {
     const context = {
       candles, indicators, trends, structures,
+      freshTimeframes,
       current, previous, levels: result.levels,
       zones: result.zones,
       gapCounts: gaps.reduce((sum, timeframe) => sum + history[timeframe].gaps.length, 0),
       spreadPips, now, marketOpen,
     };
     result.opportunities = ["BUY", "SELL"].map((direction) => makeOpportunity(direction, context))
-      .sort((a, b) => b.score - a.score);
+      .sort((a, b) => b.rankScore - a.rankScore);
     result.sessions = sessionAnalysis(candles.M15, now, trends.H1, indicators.M15.atr14);
     const active = result.opportunities.find((opportunity) => opportunity.status === "ACTIVE");
     if (active) {
@@ -595,7 +739,8 @@ export function analyzeMarket(input, {
     result.reasons.push(`M15 entry analysis unavailable: ${candles.M15.length} validated closed candles are available.`);
     result.sessions = sessionAnalysis(candles.M15, now, trends.H1, indicators.M15.atr14);
     result.opportunities = ["BUY", "SELL"].map((direction) => ({
-      instrument: "GBP/USD", direction, status: "INVALIDATED", score: 0, confidence: 0,
+      instrument: "GBP/USD", direction, status: "INVALIDATED", score: 0, rankScore: 0, confidence: 0,
+      technicalStatus: "INVALIDATED",
       factors: [], reasons: ["No two recent validated M15 candles; no entry or price levels are available."],
       entryZone: null, stopLoss: null, takeProfits: [], riskReward: null,
       requiredConfirmation: "Wait for validated closed M15 candles.",
@@ -603,6 +748,7 @@ export function analyzeMarket(input, {
     }));
   }
   if (missing.length) result.reasons.unshift(`Briefing is partial; indicators unavailable for ${missing.join(", ")}. Available timeframes are still analysed.`);
+  result.reasons.unshift(result.biasExplanation);
   if (stale) result.reasons.push("The latest complete M15 candle is more than 45 minutes old; no setup can be ACTIVE.");
   if (!marketOpen) result.reasons.push("The forex market is closed; price and structure are informational only.");
   if (!result.reasons.length) result.reasons.push("No multi-factor setup has sufficient confluence; continue monitoring without forcing a trade.");

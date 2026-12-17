@@ -413,6 +413,18 @@ function validateMarketPayload(payload) {
 
 function currentAnalysis(market) {
   const base = structuredClone(market.analysis);
+  const now = Date.now();
+  base.opportunities?.forEach((opportunity) => {
+    if (opportunity.expiresAt && Date.parse(opportunity.expiresAt) <= now) {
+      opportunity.status = "EXPIRED";
+      opportunity.rankScore = 0;
+      if (!opportunity.reasons?.some((reason) => /expired at 22:00 SAST/i.test(reason))) {
+        opportunity.reasons = [...(opportunity.reasons ?? []), "Setup expired at 22:00 SAST."];
+      }
+    }
+  });
+  const activeOpportunity = base.opportunities?.find((opportunity) => opportunity.status === "ACTIVE");
+  base.recommendation = activeOpportunity?.direction ?? "NO TRADE";
   if (market.freshness === "CLOSED" || !forexSessionOpen()) {
     base.recommendation = "NO TRADE";
     base.stale = true;
@@ -431,7 +443,7 @@ function currentAnalysis(market) {
     });
     return base;
   }
-  if (!["BUY", "SELL"].includes(base.recommendation)) return base;
+  if (!activeOpportunity || !["BUY", "SELL"].includes(base.recommendation)) return base;
   const entry = base.entryZone ? (base.entryZone.low + base.entryZone.high) / 2 : null;
   const stopPips = Number.isFinite(entry) && Number.isFinite(base.stopLoss)
     ? Math.abs(entry - base.stopLoss) / 0.0001
@@ -448,6 +460,10 @@ function currentAnalysis(market) {
   base.risk = { ...sizing, stopPips, spreadPips };
   if (sizing.positionTooLarge) {
     base.recommendation = "NO TRADE";
+    activeOpportunity.status = "BLOCKED_BY_RISK";
+    activeOpportunity.technicalStatus = "VALID";
+    activeOpportunity.risk = sizing;
+    activeOpportunity.risk.status = "UNSUITABLE CAPITAL";
     base.reasons = [
       "NO TRADE — POSITION SIZE TOO LARGE.",
       `At ${state.settings.riskPercent}% risk, the budget is ${formatZar(sizing.riskBudgetZar)}. The broker minimum of ${wholeNumber.format(sizing.minimumUnits)} units exceeds that budget after estimated costs.`,
@@ -460,6 +476,7 @@ function currentAnalysis(market) {
   }
   base.risk.units = sizing.units;
   base.risk.estimatedRiskZar = sizing.estimatedRiskZar;
+  activeOpportunity.risk = base.risk;
   return base;
 }
 
@@ -747,7 +764,7 @@ function renderUnavailable(message) {
   setText("#recommendation-badge", "NO TRADE");
   $("#recommendation-badge").className = "recommendation-badge neutral";
   setText("#market-direction", "Direction unavailable");
-  setText("#daily-bias", "Neutral");
+  setText("#daily-bias", "Unavailable");
   setText("#signal-explanation", "No current recommendation. Wait for complete, fresh market data.");
   setText("#chart-update", "No data");
   setText("#chart-source-label", "No source connected");
@@ -755,7 +772,8 @@ function renderUnavailable(message) {
   setText("#analysis-recommendation", "NO TRADE");
   $("#analysis-recommendation").className = "recommendation-badge neutral";
   setText("#analysis-direction", "Unavailable");
-  setText("#analysis-bias", "Neutral");
+  setText("#analysis-bias", "Unavailable");
+  setText("#analysis-bias-explanation", "Directional bias is unavailable until validated timeframe evidence is available.");
   setText("#analysis-timestamp", "No current feed");
   setText("#timeframe-agreement", "Unavailable");
   setText("#analysis-data-quality", "Unavailable");
@@ -766,6 +784,10 @@ function renderUnavailable(message) {
   setText("#setup-rr", "—");
   setText("#report-support", "—");
   setText("#report-resistance", "—");
+  setText("#report-major-support", "—");
+  setText("#report-major-resistance", "—");
+  setText("#report-demand-zones", "—");
+  setText("#report-supply-zones", "—");
   setText("#report-high", "—");
   setText("#report-low", "—");
   setText("#report-adr", "—");
@@ -855,7 +877,8 @@ function updateRecommendation(analysis) {
 
 function renderAnalysis(analysis) {
   setText("#analysis-direction", analysis.direction ?? "Unclear");
-  setText("#analysis-bias", analysis.bias ?? "Neutral");
+  setText("#analysis-bias", analysis.bias ?? "Unavailable");
+  setText("#analysis-bias-explanation", analysis.biasExplanation ?? "Directional bias unavailable.");
   setText("#analysis-timestamp", formatSast(analysis.generatedAt));
   setText("#analysis-updated-sast", formatSast(analysis.generatedAt));
   setText("#timeframe-agreement", analysis.multiTimeframe?.agreement ?? "Unavailable");
@@ -868,12 +891,17 @@ function renderAnalysis(analysis) {
   setText("#setup-stop", formatPrice(analysis.stopLoss));
   setText("#setup-target", formatPrice(analysis.takeProfit));
   setText("#setup-rr", Number.isFinite(analysis.riskReward) ? `1 : ${analysis.riskReward.toFixed(1)}` : "—");
-  setText("#setup-expiry", "End of today (SAST)");
+  const expiringOpportunity = (analysis.opportunities ?? [])
+    .filter((opportunity) => ["ACTIVE", "PENDING", "BLOCKED_BY_RISK"].includes(opportunity.status) && opportunity.expiresAt)
+    .sort((a, b) => (b.rankScore ?? b.score ?? 0) - (a.rankScore ?? a.score ?? 0))[0];
+  setText("#setup-expiry", expiringOpportunity ? formatSast(expiringOpportunity.expiresAt) : "No current setup");
   setText("#setup-invalidation", analysis.recommendation === "NO TRADE"
     ? "No active setup. A trend conflict, missing confirmation, stale data or risk-limit breach invalidates a trade."
     : "Invalidate the setup if price closes beyond the stop, trend alignment breaks, a high-impact event is imminent, or today's plan expires.");
   setText("#report-support", formatLevels(analysis.levels.supports ?? analysis.levels.support));
   setText("#report-resistance", formatLevels(analysis.levels.resistances ?? analysis.levels.resistance));
+  setText("#report-major-support", formatPrice(analysis.levels.majorSupport));
+  setText("#report-major-resistance", formatPrice(analysis.levels.majorResistance));
   setText("#report-demand-zones", formatZones(analysis.zones?.demand));
   setText("#report-supply-zones", formatZones(analysis.zones?.supply));
   setText("#report-high", formatPrice(analysis.levels.previousDayHigh));
@@ -914,20 +942,27 @@ function renderOpportunityCards(opportunities, selector) {
   }
   const ranked = selector === "#dashboard-opportunities"
     ? ["BUY", "SELL"].map((direction) =>
-      opportunities.filter((item) => item.direction === direction).sort((a, b) => b.score - a.score)[0])
-    : [...opportunities].sort((a, b) => b.score - a.score);
+      opportunities.filter((item) => item.direction === direction)
+        .sort((a, b) => (b.rankScore ?? b.score ?? 0) - (a.rankScore ?? a.score ?? 0))[0])
+    : [...opportunities].sort((a, b) => (b.rankScore ?? b.score ?? 0) - (a.rankScore ?? a.score ?? 0));
   for (const opportunity of ranked.filter(Boolean)) {
     const card = document.createElement("article");
     card.className = `opportunity-card ${opportunity.direction.toLowerCase()}`;
     const heading = document.createElement("div");
     heading.className = "opportunity-heading";
     const title = document.createElement("strong");
-    title.textContent = `${opportunity.direction} · ${opportunity.score ?? 0}/100`;
+    title.textContent = `${opportunity.direction} · ${opportunity.rankScore ?? opportunity.score ?? 0}/100`;
     const status = document.createElement("span");
     status.className = `setup-status ${String(opportunity.status ?? "INVALIDATED").toLowerCase()}`;
     status.textContent = opportunity.status ?? "UNAVAILABLE";
     heading.append(title, status);
     card.append(heading);
+    if (opportunity.status === "BLOCKED_BY_RISK") {
+      const technicalState = document.createElement("p");
+      technicalState.className = "opportunity-risk";
+      technicalState.textContent = "Technical setup is valid; configured capital or daily risk limits prevent execution.";
+      card.append(technicalState);
+    }
     const details = document.createElement("div");
     details.className = "opportunity-levels";
     const entry = opportunity.entryZone

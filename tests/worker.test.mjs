@@ -205,6 +205,25 @@ test("a crossed setup stop invalidates the previous opportunity", () => {
   assert.equal(report.opportunities[0].status, "INVALIDATED");
   assert.equal(report.opportunities[0].stopLoss, 1.24);
   assert.equal(report.recommendation, "NO TRADE");
+  assert.equal(report.opportunities[0].rankScore, 0);
+});
+
+test("expired opportunity is marked EXPIRED even when no previous report exists", () => {
+  const now = Date.parse("2026-12-17T20:30:00Z");
+  const report = reconcileScheduledSetups({
+    recommendation: "BUY",
+    opportunities: [{
+      direction: "BUY",
+      status: "ACTIVE",
+      score: 82,
+      rankScore: 82,
+      expiresAt: "2026-12-17T20:00:00.000Z",
+      reasons: ["Technically aligned."],
+    }],
+  }, null, { price: 1.25 }, now);
+  assert.equal(report.opportunities[0].status, "EXPIRED");
+  assert.equal(report.opportunities[0].rankScore, 0);
+  assert.equal(report.recommendation, "NO TRADE");
 });
 
 test("user risk limits keep undersized opportunities from becoming ACTIVE", async () => {
@@ -242,10 +261,53 @@ test("user risk limits keep undersized opportunities from becoming ACTIVE", asyn
     spreadPips: 1.5, commissionPerStandardLotZar: 0,
     maxDailyLossPercent: 1, maxTradesPerDay: 2,
   }, { spread: 0.00015 });
-  assert.equal(analysis.opportunities[0].status, "PENDING");
+  assert.equal(analysis.opportunities[0].status, "BLOCKED_BY_RISK");
+  assert.equal(analysis.opportunities[0].technicalStatus, "VALID");
   assert.equal(analysis.opportunities[0].risk.positionTooLarge, true);
   assert.equal(analysis.opportunities[0].risk.units, 0);
   assert.equal(analysis.recommendation, "NO TRADE");
+});
+
+test("maximum daily trade and loss limits block otherwise valid technical setups", async () => {
+  const settings = {
+    balanceZar: 500_000, riskPercent: 0.5, usdZar: 18,
+    minimumUnits: 1000, unitStep: 1000,
+    spreadPips: 1.5, commissionPerStandardLotZar: 0,
+    maxDailyLossPercent: 1, maxTradesPerDay: 2,
+  };
+  for (const [realized, count, reason] of [
+    [0, 2, "DAILY TRADE LIMIT"],
+    [-5000, 0, "DAILY LOSS LIMIT"],
+  ]) {
+    const analysis = {
+      recommendation: "BUY",
+      opportunities: [{
+        direction: "BUY", status: "ACTIVE", technicalStatus: "VALID", stopPips: 10,
+        entryZone: { low: 1.25, high: 1.251 }, stopLoss: 1.24,
+        takeProfits: [1.26, 1.27, 1.28], riskReward: 2, reasons: [],
+      }],
+    };
+    const env = {
+      DB: {
+        prepare(sql) {
+          return {
+            bind() { return this; },
+            async first() {
+              if (sql.includes("SELECT COALESCE(SUM(pnl_zar)")) return { realized };
+              if (sql.includes("SELECT COUNT(*) AS count FROM trades")) return { count };
+              return null;
+            },
+            async all() { return { results: [] }; },
+          };
+        },
+      },
+    };
+    await sizeOpportunitiesForUser(analysis, env, 1, settings, { spread: 0.00015 });
+    assert.equal(analysis.opportunities[0].status, "BLOCKED_BY_RISK");
+    assert.equal(analysis.opportunities[0].technicalStatus, "VALID");
+    assert.equal(analysis.opportunities[0].risk.status, reason);
+    assert.equal(analysis.recommendation, "NO TRADE");
+  }
 });
 
 test("market endpoint fails over one BiQuote outage and keeps other usable data", async (t) => {
